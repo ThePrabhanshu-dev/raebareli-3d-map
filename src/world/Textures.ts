@@ -66,7 +66,7 @@ const FONT_UI = "Impact,'Arial Black','Noto Sans',Arial,sans-serif";
 function asphaltCanvas(): HTMLCanvasElement {
   const [c, g] = makeCanvas(256, 512);
   const r = prng(11);
-  g.fillStyle = '#303236';
+  g.fillStyle = '#2a2c30';
   g.fillRect(0, 0, 256, 512);
   // aggregate speckle
   for (let i = 0; i < 11000; i++) {
@@ -160,7 +160,7 @@ function concreteCanvas(): HTMLCanvasElement {
 function stuccoCanvas(): HTMLCanvasElement {
   const [c, g] = makeCanvas(256, 256);
   const r = prng(37);
-  g.fillStyle = '#ece7dc';
+  g.fillStyle = '#e6e0d2';
   g.fillRect(0, 0, 256, 256);
   // plaster mottling
   for (let i = 0; i < 2600; i++) {
@@ -193,7 +193,7 @@ function stuccoCanvas(): HTMLCanvasElement {
   ];
   for (const [px, py, pw, ph] of patches) {
     g.save();
-    g.globalAlpha = 0.62;
+    g.globalAlpha = 0.72;
     g.beginPath();
     g.ellipse(px + pw / 2, py + ph / 2, pw / 2, ph / 2, 0.25, 0, Math.PI * 2);
     g.ellipse(px + pw * 0.72, py + ph * 0.66, pw * 0.3, ph * 0.34, -0.3, 0, Math.PI * 2);

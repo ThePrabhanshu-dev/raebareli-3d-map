@@ -34,25 +34,25 @@ export interface TimePreset {
 export const TIME_PRESETS: TimePreset[] = [
   {
     name: 'Morning Mist', sunElev: 15, sunAzim: 96,
-    skyTop: 0x7f9cbc, skyHorizon: 0xeadfce, cloud: 0xf2ece2, cloudAmt: 0.55, fog: 0xd8d2c6, fogMul: 1.7,
+    skyTop: 0x8fa8c8, skyHorizon: 0xf0e4d2, cloud: 0xf5efe6, cloudAmt: 0.5, fog: 0xdcd6c8, fogMul: 1.6,
     sunColor: 0xffe2b8, sunIntensity: 1.75, hemiSky: 0xbccbdb, hemiGround: 0x8b8374, hemiIntensity: 0.85,
     night: 0, exposure: 0.98, sunDisc: 0.85, mist: 1.0, envIntensity: 0.55,
   },
   {
     name: 'Noon', sunElev: 68, sunAzim: 168,
-    skyTop: 0x2c74c9, skyHorizon: 0xb9d8f2, cloud: 0xffffff, cloudAmt: 0.42, fog: 0xc4dcf1, fogMul: 0.85,
+    skyTop: 0x1e6bb8, skyHorizon: 0xa8d0f0, cloud: 0xffffff, cloudAmt: 0.4, fog: 0xb8d4ea, fogMul: 0.8,
     sunColor: 0xfff5e4, sunIntensity: 3.0, hemiSky: 0xa9c9ef, hemiGround: 0x918b7c, hemiIntensity: 0.95,
     night: 0, exposure: 1.0, sunDisc: 1.15, mist: 0.15, envIntensity: 0.6,
   },
   {
     name: 'Golden Hour', sunElev: 13, sunAzim: 256,
-    skyTop: 0x3a5f9a, skyHorizon: 0xffb16a, cloud: 0xffc48f, cloudAmt: 0.5, fog: 0xefb27c, fogMul: 1.15,
+    skyTop: 0x2e4f8a, skyHorizon: 0xff9a5c, cloud: 0xffb87a, cloudAmt: 0.48, fog: 0xe8a86c, fogMul: 1.1,
     sunColor: 0xffae55, sunIntensity: 2.55, hemiSky: 0xffc79a, hemiGround: 0x6e5849, hemiIntensity: 0.78,
     night: 0.06, exposure: 1.03, sunDisc: 1.25, mist: 0.4, envIntensity: 0.55,
   },
   {
     name: 'Night', sunElev: 40, sunAzim: 140,
-    skyTop: 0x050a18, skyHorizon: 0x15233e, cloud: 0x2a3a5c, cloudAmt: 0.3, fog: 0x0d1628, fogMul: 1.0,
+    skyTop: 0x030814, skyHorizon: 0x101a30, cloud: 0x22304e, cloudAmt: 0.28, fog: 0x0a1220, fogMul: 1.0,
     sunColor: 0x9cb4ea, sunIntensity: 0.5, hemiSky: 0x40558a, hemiGround: 0x14161e, hemiIntensity: 0.5,
     night: 1, exposure: 1.18, sunDisc: 0.0, mist: 0.3, envIntensity: 0.32,
   },

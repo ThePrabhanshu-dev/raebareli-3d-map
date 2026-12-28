@@ -170,15 +170,21 @@ export class PropsField {
     for (const list of this.treeSources.values()) {
       for (const s of list) {
         if (ti >= MAX_TREES) break;
-        const trunkH = s.h * 0.42;
+        const kind = s.kind % 3;
+        // per-kind trunk proportions: neem (0) standard, ashoka (1) tall & thin, mango (2) short & stout
+        const trunkScale = [1.0, 0.62, 1.18][kind];
+        const trunkH = s.h * ([0.42, 0.55, 0.36][kind]);
         d.position.set(s.x, 0, s.z);
         d.rotation.set(0, (s.x * 0.37 + s.z * 0.73) % 6.28, 0);
-        d.scale.set(s.h * 0.12 + 0.6, trunkH, s.h * 0.12 + 0.6);
+        d.scale.set((s.h * 0.12 + 0.6) * trunkScale, trunkH, (s.h * 0.12 + 0.6) * trunkScale);
         d.updateMatrix();
         this.trunkMesh.setMatrixAt(ti, d.matrix);
         const cs = s.h * 0.3;
+        // per-kind canopy silhouette
+        const cz = [1.0, 0.5, 1.22][kind];
+        const cy = [0.85, 1.35, 0.68][kind];
         d.position.set(s.x, trunkH * 0.92, s.z);
-        d.scale.set(cs, cs * 0.95, cs);
+        d.scale.set(cs * cz, cs * cy, cs * cz);
         d.updateMatrix();
         this.canopyMesh.setMatrixAt(ti, d.matrix);
         // mix two greens by a per-tree hash so each canopy is unique
