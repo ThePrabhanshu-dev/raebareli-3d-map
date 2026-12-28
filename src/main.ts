@@ -133,7 +133,7 @@ class Game {
     this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
     this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
     this.landmarks.addColliders(this.mgr.hash);
-    this.world = { hash: this.mgr.hash, landmarks: this.landmarks };
+    this.world = { hash: this.mgr.hash, landmarks: this.landmarks, potholeAt: (x, z) => this.mgr.potholeAt(x, z) };
     const home = this.manifest.landmarks.home;
     if (home) this.hud.setStartLocation(`${home.n} · Civil Lines, Raebareli`);
 
@@ -167,6 +167,7 @@ class Game {
     this.peds.onPedHit = () => {
       this.addHeat(1.25);
       this.audio.play('crash');
+      this.rig.addShake(0.22);
       this.hud.toast('You hit a pedestrian! Wanted level rising…');
     };
 
@@ -652,7 +653,19 @@ class Game {
       v.update(dt, vin, this.world);
       if (v.contact > 0.35 && this.crashCooldown <= 0) {
         this.audio.play('crash');
+        this.crashFx(v.hitX, v.hitY, v.hitZ, v.hitNX, v.hitNZ, v.contact);
         this.crashCooldown = 0.45;
+      }
+      // pothole jolt: thump, small camera shake, dust kicked up under the car
+      if (v.bump > 0) {
+        this.audio.play('pothole');
+        this.rig.addShake(0.1 + v.bump * 0.22);
+        const bx = v.x - Math.sin(v.yaw) * v.spec.wheelbase * 0.5;
+        const bz = v.z - Math.cos(v.yaw) * v.spec.wheelbase * 0.5;
+        for (let i = 0; i < 2; i++) {
+          this.effects.addSmoke(bx + (Math.random() - 0.5) * 1.1, 0.16, bz + (Math.random() - 0.5) * 1.1, (Math.random() - 0.5) * 1.2, 0.45 + Math.random() * 0.5, (Math.random() - 0.5) * 1.2);
+        }
+        v.bump = 0;
       }
       // AI / parked vehicle bumper collisions
       this.resolveVehicleBumps(v, prevSpeed);
@@ -729,6 +742,20 @@ class Game {
     this.peds.punch(this.player.x, this.player.z, this.player.yaw);
   }
 
+  /** Sparks, dust and camera shake for a crash at (x,y,z) with surface normal (nx,nz); strength 0..1. */
+  private crashFx(x: number, y: number, z: number, nx: number, nz: number, strength: number): void {
+    const s = Math.min(1, Math.max(0.25, strength));
+    this.effects.addSparks(x, y, z, nx, nz, Math.round(8 + 14 * s), 3 + 5 * s);
+    for (let i = 0; i < 3; i++) {
+      this.effects.addSmoke(
+        x + (Math.random() - 0.5) * 0.6, y + 0.1, z + (Math.random() - 0.5) * 0.6,
+        nx * (0.8 + Math.random()) + (Math.random() - 0.5) * 1.2, 0.6 + Math.random() * 0.8,
+        nz * (0.8 + Math.random()) + (Math.random() - 0.5) * 1.2,
+      );
+    }
+    this.rig.addShake(0.22 + 0.45 * s);
+  }
+
   private resolveVehicleBumps(v: Vehicle, prevSpeed: number): void {
     const others: Vehicle[] = [];
     for (const c of this.traffic.cars) if (c.active) others.push(c.v);
@@ -759,6 +786,7 @@ class Game {
         o.vx += nx * j * 0.6; o.vz += nz * j * 0.6;
         if (vn > 3 && this.crashCooldown <= 0) {
           this.audio.play('crash');
+          this.crashFx(v.x - nx * v.spec.radius, 0.7, v.z - nz * v.spec.radius, nx, nz, Math.min(1, (vn - 2) / 12));
           this.crashCooldown = 0.5;
           if (o.tag === 'traffic' || o.tag === 'police') {
             this.addHeat(o.tag === 'police' ? 1.3 : 0.8);

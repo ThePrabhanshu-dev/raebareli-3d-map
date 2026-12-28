@@ -6,6 +6,8 @@
  *   - elevated bridge decks with piers and railings (roads are already baked with elevation)
  *   - circular junction pads at 3+ way intersections
  *   - footpaths / pedestrian streets as concrete ribbons
+ *   - potholes: ragged dark decals merged into the concrete mesh (deterministic
+ *     per road piece, no extra draw call) and returned as {x,z,r} for gameplay
  * Also returns RoadSegments (for TrafficAI / PedestrianAI / street names) and
  * street-light spots for the global instanced light field.
  */
@@ -42,9 +44,86 @@ export interface RoadSegment {
   b: number;
 }
 
+export interface Pothole {
+  x: number;
+  z: number;
+  /** gameplay radius in meters */
+  r: number;
+}
+
 export interface RoadBuildResult {
   segments: RoadSegment[];
   lights: LightSpot[];
+  potholes: Pothole[];
+}
+
+const POTHOLE_RING = 8;
+/** [scale, y offset above the road, r, g, b] layers from the ragged lip to the dark core */
+const POTHOLE_LAYERS: [number, number, number, number, number][] = [
+  [1, 0.002, 0.2, 0.19, 0.18],
+  [0.66, 0.005, 0.075, 0.075, 0.08],
+  [0.34, 0.008, 0.018, 0.018, 0.022],
+];
+
+/** Up-facing triangle fan from a centre point to a closed ring of [x,z] points. */
+function potholeFan(gb: GeoBuilder, cx: number, cz: number, y: number, ring: number[][], r: number, g: number, b: number): void {
+  const n = ring.length;
+  for (let i = 0; i < n; i++) {
+    const a = ring[i], c = ring[(i + 1) % n];
+    // normal y of (centre, a, c) = (a.z-cz)*(c.x-cx) - (a.x-cx)*(c.z-cz)
+    const ny = (a[1] - cz) * (c[0] - cx) - (a[0] - cx) * (c[1] - cz);
+    const B = ny >= 0 ? a : c;
+    const C = ny >= 0 ? c : a;
+    gb.addTri(
+      [cx, y, cz], [B[0], y, B[1]], [C[0], y, C[1]],
+      [cx * 0.45, cz * 0.45], [B[0] * 0.45, B[1] * 0.45], [C[0] * 0.45, C[1] * 0.45],
+      r, g, b,
+    );
+  }
+}
+
+/**
+ * Scatter potholes along one motor road piece (wheel-track positions, ragged
+ * shape, three nested dark layers) and record their gameplay footprints.
+ */
+function addPotholes(concrete: GeoBuilder, pts: Vec3[], nrm: Float32Array, cum: number[], hw: number, pieceId: number, out: Pothole[]): void {
+  const total = cum[cum.length - 1];
+  if (total < 16) return;
+  const rnd = seededRandom((Math.imul(pieceId | 0, 7919) + 17) >>> 0);
+  const count = Math.floor(total / 28 + rnd() * 0.8);
+  for (let k = 0; k < count; k++) {
+    const s = 6 + rnd() * (total - 12);
+    let i = 0;
+    while (i < pts.length - 2 && cum[i + 1] < s) i++;
+    const len = Math.max(1e-4, cum[i + 1] - cum[i]);
+    const t = Math.min(1, Math.max(0, (s - cum[i]) / len));
+    const a = pts[i], b = pts[i + 1];
+    const px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t, pz = a.z + (b.z - a.z) * t;
+    let nx = nrm[i * 2], nz = nrm[i * 2 + 1];
+    const nl = Math.hypot(nx, nz) || 1;
+    nx /= nl; nz /= nl;
+    const tx = -nz, tz = nx; // road tangent
+    const side = rnd() < 0.5 ? -1 : 1;
+    const lat = side * hw * (0.2 + rnd() * 0.34);
+    const rad = 0.32 + rnd() * 0.55;
+    const x = px + nx * lat, z = pz + nz * lat;
+    const y = py + 0.066;
+    const shape: number[][] = [];
+    for (let j = 0; j < POTHOLE_RING; j++) {
+      const ang = (j / POTHOLE_RING) * Math.PI * 2 + rnd() * 0.22;
+      const rr = 0.8 + rnd() * 0.38;
+      shape.push([Math.cos(ang) * rr * 1.28, Math.sin(ang) * rr * 0.84]);
+    }
+    for (const L of POTHOLE_LAYERS) {
+      const ring: number[][] = [];
+      for (let j = 0; j < POTHOLE_RING; j++) {
+        const lx = shape[j][0] * rad * L[0], lz = shape[j][1] * rad * L[0];
+        ring.push([x + tx * lx + nx * lz, z + tz * lx + nz * lz]);
+      }
+      potholeFan(concrete, x, z, y + L[1], ring, L[2], L[3], L[4]);
+    }
+    out.push({ x, z, r: rad * 0.82 });
+  }
 }
 
 /** Lateral normal (right-hand side of travel direction) per vertex. */
@@ -147,6 +226,7 @@ function boxYaw(dx: number, dz: number): number {
 export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: GeoBuilder): RoadBuildResult {
   const segments: RoadSegment[] = [];
   const lights: LightSpot[] = [];
+  const potholes: Pothole[] = [];
   const vertexInfo = new Map<string, { ends: number; passes: number; w: number }>();
 
   for (const piece of chunk.roads) {
@@ -172,6 +252,10 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
         // curb faces (facing the road)
         addVerticalStrip(concrete, pts, nrm, cum, hw, hw, 0.05, 0.16, cCurb, 0.4, false);
         addVerticalStrip(concrete, pts, nrm, cum, -hw, -hw, 0.05, 0.16, cCurb, 0.4, true);
+      }
+      // potholes on surfaced motor roads (skip bridges, tracks and narrow lanes)
+      if (!piece.b && piece.w >= 4.5 && piece.h !== 'track') {
+        addPotholes(concrete, pts, nrm, cum, hw, piece.id, potholes);
       }
     } else {
       // footpaths / pedestrian lanes / tracks in concrete / dirt colours
@@ -278,7 +362,7 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
     addJunctionPad(road, x, z, 0.062, radius);
   }
 
-  return { segments, lights };
+  return { segments, lights, potholes };
 }
 
 /**

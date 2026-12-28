@@ -3,13 +3,15 @@
  * Sidewalk walkers: simple pooled pedestrians (one merged vertex-coloured mesh
  * each) that stroll along the real sidewalks of active chunks, bob while
  * walking and respawn near the player as the world streams. The player can
- * knock them down with a punch or with a vehicle: they tip over, slide and lie
- * on the road for a few seconds before they get up elsewhere (wanted heat).
+ * knock them down with a punch or with a vehicle: the walking mesh is swapped
+ * for a Verlet ragdoll (Ragdoll.ts) that falls, tumbles, slides and settles on
+ * the road for a few seconds before the pedestrian gets up elsewhere (wanted heat).
  */
 import * as THREE from 'three';
 import { GeoBuilder } from '../world/GeomUtil';
 import type { ChunkManager } from '../world/ChunkManager';
 import type { Vehicle } from './Vehicle';
+import { RagdollPool } from './Ragdoll';
 
 interface Ped {
   mesh: THREE.Mesh;
@@ -23,12 +25,9 @@ interface Ped {
   speed: number;
   phase: number;
   active: boolean;
+  /** seconds until a knocked-down pedestrian respawns elsewhere */
   downT: number;
   variant: number;
-  /** knocked-down state: slide velocity and fall progress */
-  downVx: number;
-  downVz: number;
-  fall: number;
 }
 
 const VARIANTS: { shirt: string; pants: string; skin: string }[] = [
@@ -77,10 +76,15 @@ export class PedestrianAI {
   private geos: THREE.BufferGeometry[] = [];
   private mat: THREE.MeshStandardMaterial;
   private variantCount = 6;
+  private ragdolls: RagdollPool;
   onPedHit: ((x: number, z: number) => void) | null = null;
+
+  /** number of ragdolls currently falling / lying (debug + tests) */
+  get ragdollCount(): number { return this.ragdolls.activeCount; }
 
   constructor(scene: THREE.Scene, count = 16) {
     this.mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.0 });
+    this.ragdolls = new RagdollPool(scene);
     for (let i = 0; i < this.variantCount; i++) this.geos.push(buildPedGeometry(i));
     for (let i = 0; i < count; i++) {
       const variant = i % this.variantCount;
@@ -90,7 +94,7 @@ export class PedestrianAI {
       mesh.matrixAutoUpdate = true;
       mesh.visible = false;
       scene.add(mesh);
-      this.peds.push({ mesh, x: 0, z: 0, yaw: 0, ax: 0, az: 0, bx: 0, bz: 0, speed: 1.3, phase: 0, active: false, downT: 0, variant, downVx: 0, downVz: 0, fall: 0 });
+      this.peds.push({ mesh, x: 0, z: 0, yaw: 0, ax: 0, az: 0, bx: 0, bz: 0, speed: 1.3, phase: 0, active: false, downT: 0, variant });
     }
   }
 
@@ -129,7 +133,6 @@ export class PedestrianAI {
       ped.speed = 1.1 + Math.random() * 0.55;
       ped.active = true;
       ped.downT = 0;
-      ped.fall = 0;
       ped.mesh.rotation.set(0, ped.yaw, 0);
       ped.mesh.visible = true;
       return true;
@@ -137,16 +140,18 @@ export class PedestrianAI {
     return false;
   }
 
-  /** Knock a pedestrian off their feet in direction (dx,dz); they slide and lie down, then respawn. */
-  private knockDown(ped: Ped, dx: number, dz: number, power: number, lieTime: number): void {
+  /**
+   * Knock a pedestrian off their feet in direction (dx,dz): the walking mesh is
+   * hidden and a ragdoll is launched with the push speed, an upward `launch`
+   * (m/s), a little tumble and `lieTime` seconds before the ped respawns.
+   */
+  private knockDown(ped: Ped, dx: number, dz: number, power: number, launch: number, lieTime: number, spin: number): void {
     const l = Math.hypot(dx, dz) || 1;
-    ped.downVx = (dx / l) * power;
-    ped.downVz = (dz / l) * power;
-    ped.yaw = Math.atan2(dx / l, dz / l);
+    const nx = dx / l, nz = dz / l;
     ped.active = false;
-    ped.fall = 0;
+    ped.mesh.visible = false;
     ped.downT = lieTime;
-    ped.mesh.position.y = 0;
+    this.ragdolls.spawn(ped.x, ped.z, Math.atan2(nx, nz), VARIANTS[ped.variant % VARIANTS.length], nx * power, launch, nz * power, lieTime, spin);
   }
 
   /**
@@ -166,31 +171,19 @@ export class PedestrianAI {
       bestD = d; best = ped;
     }
     if (!best) return false;
-    this.knockDown(best, best.x - px, best.z - pz, 5.2, 4.2);
+    this.knockDown(best, best.x - px, best.z - pz, 3.6, 1.25, 4.2, 2.6 + Math.random() * 1.6);
     this.onPedHit?.(best.x, best.z);
     return true;
   }
 
   update(dt: number, mgr: ChunkManager, px: number, pz: number, range: number, playerVehicle: Vehicle | null): void {
+    this.ragdolls.update(dt, mgr.hash);
     for (const ped of this.peds) {
       if (!ped.active) {
+        // knocked down: the ragdoll plays the fall; only the respawn timer ticks here
         if (ped.downT > 0) {
           ped.downT -= dt;
-          // slide, tip over onto the ground and lie still before respawning
-          const k = Math.max(0, 1 - dt * 4.5);
-          ped.downVx *= k;
-          ped.downVz *= k;
-          ped.x += ped.downVx * dt;
-          ped.z += ped.downVz * dt;
-          const fallDur = 0.38;
-          ped.fall = Math.min(1, ped.fall + dt / fallDur);
-          const e = ped.fall * ped.fall;
-          ped.mesh.position.set(ped.x, 0.09 + e * 0.04, ped.z);
-          ped.mesh.rotation.set(-Math.PI / 2 * e * 0.96, ped.yaw, 0);
-          // fade out during the last 0.5 s by sinking slightly into the road
-          const sink = ped.downT < 0.5 ? (0.5 - ped.downT) / 0.5 : 0;
-          ped.mesh.position.y -= sink * 0.35;
-          if (ped.downT <= 0) { ped.mesh.visible = false; ped.downT = 0; ped.downVx = 0; ped.downVz = 0; }
+          if (ped.downT <= 0) ped.downT = 0;
         }
         continue;
       }
@@ -225,7 +218,8 @@ export class PedestrianAI {
       // hit by the player's vehicle?
       if (playerVehicle && Math.abs(playerVehicle.speed) > 2.6 && Math.hypot(playerVehicle.x - ped.x, playerVehicle.z - ped.z) < playerVehicle.spec.radius + 0.5) {
         const sp = Math.abs(playerVehicle.speed);
-        this.knockDown(ped, playerVehicle.vx + dx * 0.4, playerVehicle.vz + dz * 0.4, Math.min(11, 2.5 + sp * 0.45), 5 + Math.random() * 3);
+        const spin = (Math.random() < 0.5 ? -1 : 1) * (2.2 + sp * 0.32 + Math.random() * 1.6);
+        this.knockDown(ped, playerVehicle.vx + dx * 0.4, playerVehicle.vz + dz * 0.4, Math.min(11, 2.2 + sp * 0.55), Math.min(4.8, 0.5 + sp * 0.26), 5 + Math.random() * 3, spin);
         this.onPedHit?.(ped.x, ped.z);
         continue;
       }
@@ -240,8 +234,8 @@ export class PedestrianAI {
     for (const p of this.peds) {
       p.active = false;
       p.downT = 0;
-      p.fall = 0;
       p.mesh.visible = false;
     }
+    this.ragdolls.reset();
   }
 }

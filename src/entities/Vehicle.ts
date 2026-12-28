@@ -21,7 +21,8 @@ export interface VehicleInput {
 export interface VehicleWorld {
   hash: SpatialHash;
   landmarks: Landmarks;
-  /** optional callback for collisions with other cars / pedestrians (handled by caller) */
+  /** returns the radius of a pothole covering (x,z), or 0 when the point is on good road */
+  potholeAt?: (x: number, z: number) => number;
 }
 
 const GRAVITY = 24;
@@ -51,6 +52,10 @@ export class Vehicle {
   braking = false;
   skid = 0;
   contact = 0;
+  /** wall-hit point and surface normal (from the wall toward the car) of the last impact > 2.5 m/s */
+  hitX = 0; hitY = 0.7; hitZ = 0; hitNX = 0; hitNZ = 0;
+  /** 0..1 pothole jolt pulse set when a wheel drops into a pothole; the caller plays FX and clears it */
+  bump = 0;
   /** free-form tag used by AI systems ("player", "traffic", "police", "parked") */
   tag = 'parked';
   driverName: string | null = null;
@@ -64,6 +69,7 @@ export class Vehicle {
   private tmpPos = { x: 0, z: 0 };
   private tmpHit = { hit: false };
   private contactCooldown = 0;
+  private potholeCool = 0;
 
   constructor(type: VehicleType, variant = 0) {
     this.type = type;
@@ -81,7 +87,7 @@ export class Vehicle {
   place(x: number, z: number, yaw: number): void {
     this.x = x; this.z = z; this.yaw = yaw;
     this.y = 0; this.vx = 0; this.vz = 0; this.vy = 0; this.speed = 0; this.slip = 0; this.steer = 0;
-    this.airborne = false; this.roll = 0; this.pitch = 0;
+    this.airborne = false; this.roll = 0; this.pitch = 0; this.bump = 0; this.potholeCool = 0;
     this.syncTransform();
   }
 
@@ -92,12 +98,14 @@ export class Vehicle {
     const p = { x: this.x, z: this.z };
     world.hash.resolveCircle(p, this.spec.radius);
     this.x = p.x; this.z = p.z;
-    this.roll = 0; this.pitch = 0;
+    this.roll = 0; this.pitch = 0; this.bump = 0; this.potholeCool = 0;
   }
 
   /** Main physics step. */
   update(dt: number, input: VehicleInput, world: VehicleWorld): void {
     const spec = this.spec;
+    // contact is a per-step pulse: the collision block below sets it again on a hard wall hit
+    this.contact = 0;
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
     const rx = Math.cos(this.yaw), rz = -Math.sin(this.yaw);
     let vf = this.vx * fx + this.vz * fz;
@@ -241,6 +249,24 @@ export class Vehicle {
       }
     }
 
+    // ---- potholes: short suspension hop + small speed loss, flags FX for the caller ----
+    this.potholeCool -= dt;
+    if (!this.airborne && this.y < 0.05 && world.potholeAt && this.potholeCool <= 0) {
+      const pr = world.potholeAt(this.x, this.z);
+      const sp = Math.abs(vf);
+      if (pr > 0 && sp > 2.2) {
+        const k = Math.min(1, (pr / 0.9) * (0.45 + sp / 26));
+        this.potholeCool = 0.35;
+        this.airborne = true;
+        this.vy = 0.55 + sp * 0.075 * k;
+        this.y = 0.02;
+        vf *= 1 - 0.04 * k;
+        this.vx = nfx * vf + nrx * vl;
+        this.vz = nfz * vf + nrz * vl;
+        this.bump = Math.max(0.3, k);
+      }
+    }
+
     // ---- collision with buildings & world bounds ----
     this.contactCooldown = Math.max(0, this.contactCooldown - dt);
     if (this.y < 1.2) {
@@ -264,6 +290,10 @@ export class Vehicle {
             this.vx *= 0.82; this.vz *= 0.82;
             if (impact > 2.5) {
               this.contact = Math.max(this.contact, Math.min(1, impact / 16));
+              this.hitX = this.x - nx * spec.radius;
+              this.hitY = 0.65;
+              this.hitZ = this.z - nz * spec.radius;
+              this.hitNX = nx; this.hitNZ = nz;
               if (this.contactCooldown <= 0) this.contactCooldown = 0.35;
             }
           }

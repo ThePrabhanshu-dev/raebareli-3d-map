@@ -6,7 +6,7 @@
  */
 export type SfxName =
   | 'jump' | 'land' | 'cash' | 'click' | 'crash' | 'nitro' | 'pickup' | 'enter' | 'exit'
-  | 'mission' | 'wanted' | 'busted' | 'ramp' | 'teleport';
+  | 'mission' | 'wanted' | 'busted' | 'ramp' | 'teleport' | 'pothole';
 
 export class AudioSys {
   private ctx: AudioContext | null = null;
@@ -249,6 +249,11 @@ export class AudioSys {
       case 'teleport':
         this.tone(1200, 0, 0.12, 'sine', 0.12, 300);
         this.tone(300, 0.1, 0.18, 'sine', 0.12, 1400);
+        break;
+      case 'pothole':
+        // suspension thump: low sine drop + short low-passed noise knock
+        this.noise(0, 0.11, 0.3, 170, 'lowpass');
+        this.tone(78, 0, 0.13, 'sine', 0.2, 38);
         break;
     }
   }

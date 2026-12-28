@@ -10,7 +10,7 @@ import * as THREE from 'three';
 import type { ChunkData, Manifest, RoadPiece } from './types';
 import type { Materials } from './Textures';
 import { GeoBuilder, flatToVec, seededRandom } from './GeomUtil';
-import { addStrip, buildRoadGeometry, roadsideTreeSpots, type RoadSegment, type LightSpot } from './RoadBuilder';
+import { addStrip, buildRoadGeometry, roadsideTreeSpots, type RoadSegment, type LightSpot, type Pothole } from './RoadBuilder';
 import { buildBuildingGeometry } from './BuildingBuilder';
 import { PropsField, type TreeSpot } from './Props';
 import { SpatialHash, type Collider } from './SpatialHash';
@@ -25,6 +25,7 @@ export interface ActiveChunk {
   group: THREE.Group;
   data: ChunkData;
   segments: RoadSegment[];
+  potholes: Pothole[];
   tris: number;
   draws: number;
 }
@@ -294,7 +295,7 @@ export class ChunkManager {
     const water = new GeoBuilder();
 
     // roads, sidewalks, bridges, junction pads, street lights
-    const { segments, lights } = buildRoadGeometry(data, road, concrete);
+    const { segments, lights, potholes } = buildRoadGeometry(data, road, concrete);
 
     // buildings: walls/roofs, facade details, silhouettes, roof props
     const { boxes, tanks } = buildBuildingGeometry(data, wall, detail);
@@ -379,7 +380,7 @@ export class ChunkManager {
     }
 
     this.scene.add(group);
-    this.active.set(key, { key, cx: data.cx, cz: data.cz, group, data, segments, tris, draws });
+    this.active.set(key, { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws });
     this.builtTotal++;
     void t0;
 
@@ -397,6 +398,19 @@ export class ChunkManager {
     }
     // instanced props
     this.props.addChunk(key, lights, trees);
+  }
+
+  /** Radius of the pothole covering (x,z), or 0 when the point is on good road. */
+  potholeAt(x: number, z: number): number {
+    const ch = this.active.get(ChunkManager.key(Math.floor(x / CS), Math.floor(z / CS)));
+    if (!ch) return 0;
+    const list = ch.potholes;
+    for (let i = 0; i < list.length; i++) {
+      const p = list[i];
+      const dx = x - p.x, dz = z - p.z;
+      if (dx * dx + dz * dz < p.r * p.r) return p.r;
+    }
+    return 0;
   }
 
   private unloadChunk(key: string, ch: ActiveChunk): void {

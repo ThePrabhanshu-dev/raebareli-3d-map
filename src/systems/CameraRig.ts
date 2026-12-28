@@ -37,6 +37,7 @@ export class CameraRig {
   private lookY = 0;
   private lookZ = 0;
   private lastDragT = 0;
+  private shakeAmt = 0;
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.25, 7000);
@@ -58,7 +59,27 @@ export class CameraRig {
     this.initialized = false;
   }
 
+  /** Add a short camera shake (0..1); impacts and pothole hits call this. */
+  addShake(amount: number): void {
+    this.shakeAmt = Math.min(1, this.shakeAmt + amount);
+  }
+
   update(dt: number, t: CameraTarget, dragX: number, dragY: number, now: number): void {
+    this.solve(dt, t, dragX, dragY, now);
+    // impact shake: decaying high-frequency offset added on top of the solved pose
+    if (this.shakeAmt > 0.002) {
+      this.shakeAmt *= Math.exp(-dt * 7.5);
+      const a = this.shakeAmt;
+      const k = now * 0.001;
+      this.camera.position.x += Math.sin(k * 97.1) * a * 0.34;
+      this.camera.position.y += Math.sin(k * 83.7 + 1.3) * a * 0.28;
+      this.camera.position.z += Math.cos(k * 71.3 + 0.4) * a * 0.34;
+    } else {
+      this.shakeAmt = 0;
+    }
+  }
+
+  private solve(dt: number, t: CameraTarget, dragX: number, dragY: number, now: number): void {
     // ---- user orbit input ----
     if (dragX !== 0 || dragY !== 0) {
       this.lastDragT = now;

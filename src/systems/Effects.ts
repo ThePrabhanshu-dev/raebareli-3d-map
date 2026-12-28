@@ -3,11 +3,13 @@
  * Zero-allocation ring-buffer effects:
  *   - tyre skid marks (dynamic quad strip)
  *   - smoke / dust particles (Points with per-particle velocity + life)
+ *   - crash sparks (additive Points with gravity + ground bounce)
  */
 import * as THREE from 'three';
 
 const MAX_MARKS = 700;
 const MAX_PARTICLES = 260;
+const MAX_SPARKS = 96;
 
 export class Effects {
   private markPos: Float32Array;
@@ -22,6 +24,13 @@ export class Effects {
   private pIdx = 0;
   private pMat: THREE.PointsMaterial;
   private tmpColor = new THREE.Color();
+
+  private sPos: Float32Array;
+  private sVel: Float32Array;
+  private sLife: Float32Array;
+  private sGeo: THREE.BufferGeometry;
+  private sIdx = 0;
+  private sMat: THREE.PointsMaterial;
 
   constructor(scene: THREE.Scene) {
     // ---- skid marks ----
@@ -59,6 +68,29 @@ export class Effects {
     pts.renderOrder = 4;
     pts.name = 'smoke';
     scene.add(pts);
+
+    // ---- crash sparks ----
+    this.sPos = new Float32Array(MAX_SPARKS * 3);
+    this.sVel = new Float32Array(MAX_SPARKS * 3);
+    this.sLife = new Float32Array(MAX_SPARKS);
+    for (let i = 0; i < MAX_SPARKS; i++) this.sPos[i * 3 + 1] = -1000;
+    this.sGeo = new THREE.BufferGeometry();
+    const sAttr = new THREE.BufferAttribute(this.sPos, 3);
+    sAttr.setUsage(THREE.DynamicDrawUsage);
+    this.sGeo.setAttribute('position', sAttr);
+    this.sMat = new THREE.PointsMaterial({ color: 0xffc46b, size: 0.3, sizeAttenuation: true, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, map: softPuffTexture() });
+    const sparks = new THREE.Points(this.sGeo, this.sMat);
+    sparks.frustumCulled = false;
+    sparks.renderOrder = 5;
+    sparks.name = 'sparks';
+    scene.add(sparks);
+  }
+
+  /** Number of sparks currently alive (debug / tests). */
+  get liveSparks(): number {
+    let n = 0;
+    for (let i = 0; i < MAX_SPARKS; i++) if (this.sLife[i] > 0) n++;
+    return n;
   }
 
   /** Add one dark tyre mark segment (world meters). */
@@ -89,7 +121,52 @@ export class Effects {
     this.pLife[i] = 0.55 + Math.random() * 0.5;
   }
 
+  /**
+   * Spray hot sparks from a crash point (x,y,z) away from a surface with normal
+   * (nx,nz) (points FROM the surface toward the car). `power` scales speed.
+   */
+  addSparks(x: number, y: number, z: number, nx: number, nz: number, count: number, power: number): void {
+    const tx = -nz, tz = nx;
+    for (let n = 0; n < count; n++) {
+      const i = this.sIdx;
+      this.sIdx = (this.sIdx + 1) % MAX_SPARKS;
+      const k = i * 3;
+      const out = (0.35 + Math.random()) * power;
+      const side = (Math.random() - 0.5) * power * 1.2;
+      this.sPos[k] = x + (Math.random() - 0.5) * 0.3;
+      this.sPos[k + 1] = y + (Math.random() - 0.5) * 0.3;
+      this.sPos[k + 2] = z + (Math.random() - 0.5) * 0.3;
+      this.sVel[k] = nx * out + tx * side + (Math.random() - 0.5) * 1.4;
+      this.sVel[k + 1] = 1.1 + Math.random() * (0.9 + power * 0.16);
+      this.sVel[k + 2] = nz * out + tz * side + (Math.random() - 0.5) * 1.4;
+      this.sLife[i] = 0.22 + Math.random() * 0.32;
+    }
+  }
+
   update(dt: number): void {
+    // ---- sparks: gravity, one soft ground bounce ----
+    const sp = this.sPos, sv = this.sVel, sl = this.sLife;
+    for (let i = 0; i < MAX_SPARKS; i++) {
+      if (sl[i] <= 0) continue;
+      sl[i] -= dt;
+      const k = i * 3;
+      if (sl[i] <= 0) {
+        sp[k + 1] = -1000;
+        continue;
+      }
+      sv[k + 1] -= 15 * dt;
+      sp[k] += sv[k] * dt;
+      sp[k + 1] += sv[k + 1] * dt;
+      sp[k + 2] += sv[k + 2] * dt;
+      if (sp[k + 1] < 0.04) {
+        sp[k + 1] = 0.04;
+        if (sv[k + 1] < 0) sv[k + 1] *= -0.35;
+        sv[k] *= 0.72;
+        sv[k + 2] *= 0.72;
+      }
+    }
+    (this.sGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+
     const p = this.pPos, v = this.pVel, life = this.pLife;
     for (let i = 0; i < MAX_PARTICLES; i++) {
       if (life[i] <= 0) continue;
