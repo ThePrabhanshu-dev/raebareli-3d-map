@@ -728,7 +728,7 @@ export function createMaterials(): Materials {
 
 /** Sun-facing sky helpers shared by the sky dome and the water shader. */
 export function setTextureAnisotropy(mats: Materials, max: number): void {
-  const a = Math.min(8, max);
+  const a = Math.min(16, max);
   const list: THREE.Texture[] = [];
   const push = (m: THREE.Material) => {
     const mm = m as THREE.MeshStandardMaterial;
