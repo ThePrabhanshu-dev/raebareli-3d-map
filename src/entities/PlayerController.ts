@@ -42,6 +42,7 @@ export class PlayerController {
   private shinR = new THREE.Group();
   private phase = 0;
   private idleT = 0;
+  private punchT = 0;
   private airT = 0;
   private tmpPos = { x: 0, z: 0 };
   private tmpHit = { hit: false };
@@ -130,6 +131,11 @@ export class PlayerController {
     this.root.visible = v;
   }
 
+  /** Swing the right arm forward for a punch. */
+  punch(): void {
+    if (this.punchT <= 0) this.punchT = 0.34;
+  }
+
   update(dt: number, input: PlayerInput, camYaw: number, hash: SpatialHash, landmarks: Landmarks): void {
     // ---- horizontal movement (camera relative) ----
     const f = input.forward, s = input.strafe;
@@ -203,6 +209,7 @@ export class PlayerController {
 
   /** Pose the articulated model. */
   private animate(dt: number): void {
+    if (this.punchT > 0) this.punchT = Math.max(0, this.punchT - dt);
     const speed = this.speed;
     const moving = speed > 0.25;
     const sprint = speed > 5.4;
@@ -225,10 +232,7 @@ export class PlayerController {
       this.torso.rotation.x = rising ? -0.08 : 0.12;
       this.torso.rotation.y = 0;
       this.body.position.y = 0;
-      return;
-    }
-
-    if (moving) {
+    } else if (moving) {
       const rate = sprint ? 11.5 : 8.2;
       this.phase += dt * rate * Math.min(1.25, speed / (sprint ? SPRINT_SPEED : WALK_SPEED));
       const s = Math.sin(this.phase), c = Math.cos(this.phase);
@@ -265,6 +269,16 @@ export class PlayerController {
       this.torso.rotation.y = Math.sin(idleT * 0.6) * 0.03;
       this.head.rotation.x = 0;
       this.body.position.y = b * 0.008;
+    }
+
+    // punch swing overrides the right arm and twists the torso
+    if (this.punchT > 0) {
+      const p = 1 - this.punchT / 0.34;
+      const swing = Math.sin(Math.min(1, p * 1.2) * Math.PI);
+      this.armR.rotation.x = -0.4 - swing * 1.95;
+      this.armR.rotation.z = -0.05;
+      this.foreR.rotation.x = -0.22 - swing * 0.2;
+      this.torso.rotation.y = (moving ? 0 : this.torso.rotation.y) - 0.32 * swing;
     }
   }
 

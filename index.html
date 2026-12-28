@@ -109,6 +109,7 @@
                 <tr><td>W A S D / Arrows</td><td>Move · Drive · Steer</td></tr>
                 <tr><td>Space</td><td>Jump · Handbrake drift</td></tr>
                 <tr><td>Shift</td><td>Sprint · Nitro</td></tr>
+                <tr><td>X / Left click</td><td>Punch (on foot)</td></tr>
                 <tr><td>F or E</td><td>Enter / exit vehicle</td></tr>
                 <tr><td>H</td><td>Horn · Police siren</td></tr>
                 <tr><td>R</td><td>Flip / unstuck vehicle</td></tr>
@@ -129,8 +130,9 @@
       <div id="touch" class="hidden">
         <div id="touch-stick"><div id="touch-knob"></div></div>
         <div id="touch-buttons">
-          <button class="tbtn" data-key="KeyF">F</button>
+          <button class="tbtn" data-key="KeyX">PUNCH</button>
           <button class="tbtn" data-key="Space">JUMP</button>
+          <button class="tbtn" data-key="KeyF">ENTER</button>
           <button class="tbtn" data-key="ShiftLeft">NITRO</button>
           <button class="tbtn" data-key="KeyV">CAM</button>
           <button class="tbtn" data-key="KeyG">GPS</button>
@@ -145,11 +147,35 @@
           <p class="load-tag">A GTA-style 3D open world built street-by-street from real OpenStreetMap data — walk, ride and drive across Raebareli, Uttar Pradesh.</p>
           <div class="load-bar"><div id="load-progress"></div></div>
           <div id="load-status">Loading world…</div>
+          <div class="start-opts">
+            <div class="opt-group">
+              <span class="opt-label">Start at</span>
+              <span id="start-loc">Prabhanshu Shukla's House · Civil Lines, Raebareli</span>
+            </div>
+            <div class="opt-group">
+              <span class="opt-label">Time</span>
+              <div class="btn-row" id="time-opts">
+                <button data-t="1" class="q-btn">Afternoon</button>
+                <button data-t="2" class="q-btn active">Golden hour</button>
+                <button data-t="3" class="q-btn">Night</button>
+              </div>
+            </div>
+            <div class="opt-group">
+              <span class="opt-label">Steering</span>
+              <div class="btn-row" id="steer-opts">
+                <button data-s="soft" class="q-btn">Soft</button>
+                <button data-s="normal" class="q-btn active">Normal</button>
+                <button data-s="strong" class="q-btn">Strong</button>
+              </div>
+            </div>
+          </div>
+          <div id="rotate-hint" class="load-rotate hidden">Turn your phone sideways for a wider view.</div>
           <div class="load-controls">
             <div><b>WASD</b> move / drive</div>
             <div><b>Space</b> jump / handbrake</div>
             <div><b>Shift</b> sprint / nitro</div>
             <div><b>F</b> enter / exit vehicle</div>
+            <div><b>X / Click</b> punch on foot</div>
             <div><b>H</b> horn / siren</div>
             <div><b>R</b> flip vehicle</div>
             <div><b>V</b> camera</div>

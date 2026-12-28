@@ -11,6 +11,10 @@ export class Input {
   dragX = 0;
   dragY = 0;
   private dragging = false;
+  private dragMoved = 0;
+  private downT = 0;
+  private downType = '';
+  private clicked = false;
   lastPointerX = 0;
   lastPointerY = 0;
   /** true after the first user gesture (needed for audio unlock) */
@@ -40,18 +44,28 @@ export class Input {
     const el = e.target as HTMLElement | null;
     if (el && el.tagName === 'CANVAS' && el.id === 'game-canvas') {
       this.dragging = true;
+      this.dragMoved = 0;
+      this.downT = performance.now();
+      this.downType = e.pointerType || 'mouse';
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     }
   };
   private onPointerMove = (e: PointerEvent) => {
     if (!this.dragging) return;
-    this.dragX += e.clientX - this.lastPointerX;
-    this.dragY += e.clientY - this.lastPointerY;
+    const dx = e.clientX - this.lastPointerX;
+    const dy = e.clientY - this.lastPointerY;
+    this.dragX += dx;
+    this.dragY += dy;
+    this.dragMoved += Math.abs(dx) + Math.abs(dy);
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
   private onPointerUp = () => {
+    // a quick mouse click on the canvas (no drag) is a punch on foot
+    if (this.dragging && this.downType === 'mouse' && this.dragMoved < 6 && performance.now() - this.downT < 400) {
+      this.clicked = true;
+    }
     this.dragging = false;
   };
   private onContext = (e: Event) => e.preventDefault();
@@ -75,6 +89,10 @@ export class Input {
   }
   wasReleased(code: string): boolean {
     return this.released.has(code);
+  }
+  /** true for one frame after a quick left click on the 3D canvas */
+  wasClicked(): boolean {
+    return this.clicked;
   }
   /** virtual key press (touch buttons) */
   press(code: string): void {
@@ -107,6 +125,7 @@ export class Input {
   endFrame(): void {
     this.pressed.clear();
     this.released.clear();
+    this.clicked = false;
   }
 }
 

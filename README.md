@@ -15,7 +15,8 @@ A GTA-style 3D open-world browser game built street-by-street from the **real Op
 - **Real 1:1 map of Raebareli** baked from OpenStreetMap: 3,782 road ways, 2,608 building footprints, 935 river/canal/drain segments, 399 railway segments, parks, 73 named POIs and 12 named streets, cut into **2,443 chunks of 250 m × 250 m** (≈1.9 MB total) plus a **35,779-node / 74,592-edge directed road graph** for AI traffic, police and A* GPS routing.
 - **Chunk streaming & O(1) collision** — dynamic 5×5 / 3×3 / 2×2 active window, LRU JSON cache, budgeted builds, GPU resource disposal, 20 m spatial-hash collision against buildings.
 - **Procedural graphics** — WebGL2 renderer with ACES filmic tone mapping, capped pixel ratio, tight player-following shadows, 100% canvas-generated textures (asphalt with lane markings, terracotta/stucco walls, night-emissive windows, shop signs, awnings, sidewalks, grass, ballast), merged chunk geometry, instanced streetlights/trees/roof props, shikhara and dome silhouettes on tagged temples/mosques, animated GLSL water with Fresnel reflections, dynamic sky dome with stars and moon, PMREM environment reflections and matching fog.
-- **Living world** — 5 drivable vehicles with UP-33 plates (Scorpio-style SUV, Hatchback, green/yellow Auto-Rickshaw, Sport Motorcycle with lean, UP Police Jeep with flashing lightbar), real-graph AI traffic, sidewalk pedestrians, 1–5 star wanted system with A*-chasing police, four replayable missions between real Raebareli POIs awarding ₹, and A* GPS routes.
+- **Start at Prabhanshu Shukla's house** — the game opens inside the gate of a two-storey courtyard home on the Civil Lines service lane, with its Hindi/English name board over the gate, the SUV parked under the porch, other vehicles along the lane, and the house registered in the collision world. The loading screen also lets you pick the time of day (Afternoon / Golden hour / Night) and the steering strength (Soft / Normal / Strong), like a proper open-world title screen.
+- **Living world** — 5 drivable vehicles with UP-33 plates (Scorpio-style SUV, Hatchback, green/yellow Auto-Rickshaw, Sport Motorcycle with lean, UP Police Jeep with flashing lightbar), real-graph AI traffic, sidewalk pedestrians you can punch or run into (they fall down, slide and get back up), 1–5 star wanted system with A*-chasing police, four replayable missions between real Raebareli POIs awarding ₹, and A* GPS routes.
 - **HUD & UI** — circular canvas minimap with real OSM roads, river, rails, parks, GPS route, police and beacons; live street name, zone toasts, speedometer, gear, nitro bar, wanted stars, cash, `[F] Drive` prompt, searchable teleport/GPS, FPS debug overlay, pause/quality menu and touch controls.
 - **Audio** — every sound effect (engines, horn, siren, skid, crash, UI) is synthesised with the Web Audio API.
 
@@ -26,6 +27,7 @@ A GTA-style 3D open-world browser game built street-by-street from the **real Op
 | `W A S D` / Arrows | Move | Throttle · brake/reverse · steer |
 | `Space` | Jump | Handbrake drift |
 | `Shift` | Sprint | Nitro |
+| `X` / Left click | Punch a pedestrian in front | — |
 | `F` / `E` | Enter nearest vehicle | Exit vehicle |
 | `H` | — | Horn · police siren |
 | `R` | Unstuck | Flip / unstuck |
@@ -36,7 +38,7 @@ A GTA-style 3D open-world browser game built street-by-street from the **real Op
 | `Esc` | Pause & quality menu (Auto / High / Medium / Low) | same |
 | Mouse drag | Look around / orbit (in Orbit mode) | same |
 
-On phones and tablets an on-screen joystick and touch buttons appear automatically.
+On phones and tablets an on-screen joystick and touch buttons appear automatically: the stick walks / drives, `PUNCH` and `JUMP` work on foot, `ENTER` enters and exits a vehicle (it becomes `EXIT`, and `JUMP` becomes `DRIFT` for the handbrake), `NITRO` boosts, `CAM` changes the camera and `GPS` opens the search. The HUD scales for portrait and landscape phone screens and follows the visible viewport height.
 
 ## Run locally
 

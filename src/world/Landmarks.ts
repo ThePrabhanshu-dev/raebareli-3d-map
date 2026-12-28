@@ -11,7 +11,9 @@ import * as THREE from 'three';
 import type { Manifest, StuntSpot } from './types';
 import type { Materials } from './Textures';
 import type { ChunkManager } from './ChunkManager';
+import type { Collider, SpatialHash } from './SpatialHash';
 import { GeoBuilder } from './GeomUtil';
+import { ATLAS, atlasUV } from './Textures';
 
 export interface RampDef {
   x: number;
@@ -36,6 +38,11 @@ export class Landmarks {
   private concrete = new GeoBuilder();
   private station = new GeoBuilder();
   private train = new GeoBuilder();
+  private homeWall = new GeoBuilder();
+  private homeDetail = new GeoBuilder();
+  private homeConcrete = new GeoBuilder();
+  private homeSignMaterial: THREE.MeshStandardMaterial | null = null;
+  private homeColliders: Collider[] = [];
   private scene: THREE.Scene;
   private mats: Materials;
   private group = new THREE.Group();
@@ -49,8 +56,181 @@ export class Landmarks {
     this.buildChaurahas(manifest);
     this.buildStuntRamps(manifest);
     this.buildStationShell(manifest);
+    this.buildHome(manifest);
     this.flush();
     scene.add(this.group);
+  }
+
+  // -------------------------------------------------------------------------
+  // Prabhanshu Shukla's house: start location on the Civil Lines service lane.
+  // Two-storey courtyard home, porch with two columns, boundary wall with an
+  // open gate, rooftop water tank and a Hindi/English name board over the gate.
+  // -------------------------------------------------------------------------
+  private buildHome(manifest: Manifest): void {
+    const h = manifest.landmarks.home;
+    if (!h) return;
+    const W = this.homeWall, D = this.homeDetail, C = this.homeConcrete;
+    const hx = h.x, gz = h.gateZ;
+    const wuv = 1; // addBox UVs are in metres; the wall material repeats every 3.4 m
+    const x0 = hx - 6, x1 = hx + 6;            // house footprint 12 m wide
+    const zBack = gz - 16.4;                   // back plot wall
+    const zFront = zBack + 8.5;                // house front wall (7.9 m behind the gate)
+    const zc = (zBack + zFront) / 2;
+    const halfZ = (zFront - zBack) / 2;        // 4.25 m
+    const floorY = 3.3, wallH = 6.8;
+    const px0 = hx - 11, px1 = hx + 11;        // plot side walls
+    const gateHalf = 3.4;
+    const cream: [number, number, number] = [0.95, 0.88, 0.78];
+    const peach: [number, number, number] = [0.96, 0.82, 0.71];
+    const plinth: [number, number, number] = [0.82, 0.78, 0.72];
+
+    // ---- main two-storey block ----
+    W.addBox(hx, zc, 0, floorY, 6, halfZ, cream[0], cream[1], cream[2], 0, wuv);
+    W.addBox(hx, zc, floorY, wallH, 6, halfZ, peach[0], peach[1], peach[2], 0, wuv);
+    // plinth band, floor slab band and roof slab
+    C.addBox(hx, zc, 0, 0.45, 6.06, halfZ + 0.06, plinth[0], plinth[1], plinth[2]);
+    C.addBox(hx, zc, floorY - 0.14, floorY + 0.08, 6.18, halfZ + 0.18, 0.85, 0.83, 0.79);
+    C.addBox(hx, zc, wallH, wallH + 0.22, 6.22, halfZ + 0.22, 0.8, 0.78, 0.74);
+    // parapet on the roof edge
+    const parH = wallH + 0.22, parTop = parH + 0.55;
+    W.addBox(hx, zFront + 0.08, parH, parTop, 6.22, 0.14, 0.9, 0.82, 0.72, 0, wuv);
+    W.addBox(hx, zBack - 0.08, parH, parTop, 6.22, 0.14, 0.9, 0.82, 0.72, 0, wuv);
+    W.addBox(x0 - 0.08, zc, parH, parTop, 0.14, halfZ + 0.08, 0.9, 0.82, 0.72, 0, wuv);
+    W.addBox(x1 + 0.08, zc, parH, parTop, 0.14, halfZ + 0.08, 0.9, 0.82, 0.72, 0, wuv);
+    // rooftop water tank (black plastic)
+    C.addCylinder(x1 - 1.9, zBack + 1.9, parH, parH + 1.35, 0.55, 0.55, 10, 0.07, 0.07, 0.08, true);
+
+    // ---- paved courtyard inside the boundary wall ----
+    C.addBox(hx, (gz + zBack) / 2, 0, 0.045, 10.8, (gz - zBack) / 2 - 0.16, 0.68, 0.65, 0.6);
+
+    // ---- porch: slab on two columns, driveway floor up to the gate ----
+    const porchDepth = 4.4;
+    C.addBox(hx, zFront + porchDepth / 2, floorY - 0.06, floorY + 0.2, 3.65, porchDepth / 2 + 0.08, 0.86, 0.84, 0.8);
+    for (const sx of [-1, 1]) {
+      W.addBox(hx + sx * 3.3, zFront + porchDepth - 0.25, 0.07, floorY - 0.06, 0.17, 0.17, cream[0], cream[1], cream[2], 0, wuv);
+    }
+    C.addBox(hx, (zFront + porchDepth + gz) / 2, 0.045, 0.08, 3.5, (gz - (zFront + porchDepth)) / 2 + 0.05, 0.74, 0.72, 0.68);
+
+    // ---- boundary wall with open gate + pillars + arch beam ----
+    const wallTop = 1.65;
+    const wallCol: [number, number, number] = [0.9, 0.82, 0.72];
+    const halfSpan = (px1 - hx - gateHalf) / 2; // width of each front wall segment / 2
+    W.addBox((px0 + hx - gateHalf) / 2, gz, 0, wallTop, halfSpan, 0.14, wallCol[0], wallCol[1], wallCol[2], 0, wuv);
+    W.addBox((hx + gateHalf + px1) / 2, gz, 0, wallTop, halfSpan, 0.14, wallCol[0], wallCol[1], wallCol[2], 0, wuv);
+    W.addBox(px0, (gz + zBack) / 2, 0, wallTop, 0.14, (gz - zBack) / 2, wallCol[0], wallCol[1], wallCol[2], 0, wuv);
+    W.addBox(px1, (gz + zBack) / 2, 0, wallTop, 0.14, (gz - zBack) / 2, wallCol[0], wallCol[1], wallCol[2], 0, wuv);
+    W.addBox(hx, zBack, 0, wallTop, 11, 0.14, wallCol[0], wallCol[1], wallCol[2], 0, wuv);
+    // wall coping
+    C.addBox((px0 + hx - gateHalf) / 2, gz, wallTop, wallTop + 0.09, halfSpan + 0.02, 0.2, plinth[0], plinth[1], plinth[2]);
+    C.addBox((hx + gateHalf + px1) / 2, gz, wallTop, wallTop + 0.09, halfSpan + 0.02, 0.2, plinth[0], plinth[1], plinth[2]);
+    // gate pillars + arch beam carrying the name board
+    for (const sx of [-1, 1]) {
+      W.addBox(hx + sx * (gateHalf + 0.15), gz, 0, 2.7, 0.25, 0.25, cream[0], cream[1], cream[2], 0, wuv);
+      C.addBox(hx + sx * (gateHalf + 0.15), gz, 2.7, 2.86, 0.33, 0.33, 0.82, 0.8, 0.76);
+    }
+    W.addBox(hx, gz, 2.86, 3.5, gateHalf + 0.4, 0.17, cream[0], cream[1], cream[2], 0, wuv);
+    C.addBox(hx, gz, 3.5, 3.6, gateHalf + 0.46, 0.23, plinth[0], plinth[1], plinth[2]);
+    // open gate leaves (dark metal) swung inward along the driveway edges
+    for (const sx of [-1, 1]) {
+      C.addBox(hx + sx * (gateHalf - 0.34), gz - 0.92, 0.1, 1.7, 0.06, 0.9, 0.12, 0.13, 0.15);
+    }
+
+    // ---- facade panels: door + windows (shared facade atlas) ----
+    const panel = (cx: number, cz: number, nx: number, nz: number, tCenter: number, width: number, y0: number, y1: number, cell: number): void => {
+      const [u0, v0, u1, v1] = atlasUV(cell);
+      const tx = nz, tz = -nx; // to the viewer's right, looking at the face from outside
+      const px = cx + tx * tCenter + nx * 0.035, pz = cz + tz * tCenter + nz * 0.035;
+      const hw = width / 2;
+      const bl = [px - tx * hw, y0, pz - tz * hw], br = [px + tx * hw, y0, pz + tz * hw];
+      const tr = [px + tx * hw, y1, pz + tz * hw], tl = [px - tx * hw, y1, pz - tz * hw];
+      D.addQuad(bl, br, tr, tl, [u0, v0], [u1, v0], [u1, v1], [u0, v1], 1, 1, 1, nx, 0, nz);
+    };
+    // front (faces +z, the lane)
+    panel(hx, zFront, 0, 1, 0, 1.6, 0, 2.55, ATLAS.DOOR);
+    panel(hx, zFront, 0, 1, -4.1, 1.8, 1.15, 2.6, ATLAS.WINDOWS[1]);
+    panel(hx, zFront, 0, 1, 4.1, 1.8, 1.15, 2.6, ATLAS.WINDOWS[2]);
+    panel(hx, zFront, 0, 1, -4.1, 1.7, 4.05, 5.45, ATLAS.WINDOWS[0]);
+    panel(hx, zFront, 0, 1, 0, 1.7, 4.05, 5.45, ATLAS.WINDOWS[3]);
+    panel(hx, zFront, 0, 1, 4.1, 1.7, 4.05, 5.45, ATLAS.WINDOWS[1]);
+    // east side (+x)
+    for (const t of [-2.2, 2.2]) {
+      panel(x1, zc, 1, 0, t, 1.6, 1.15, 2.6, ATLAS.WINDOWS[0]);
+      panel(x1, zc, 1, 0, t, 1.5, 4.05, 5.45, ATLAS.WINDOWS[2]);
+    }
+    // west side (-x)
+    for (const t of [-2.2, 2.2]) {
+      panel(x0, zc, -1, 0, t, 1.6, 1.15, 2.6, ATLAS.WINDOWS[2]);
+      panel(x0, zc, -1, 0, t, 1.5, 4.05, 5.45, ATLAS.WINDOWS[1]);
+    }
+    // back (-z)
+    for (const t of [-3.2, 3.2]) {
+      panel(hx, zBack, 0, -1, t, 1.6, 1.15, 2.6, ATLAS.WINDOWS[3]);
+      panel(hx, zBack, 0, -1, t, 1.5, 4.05, 5.45, ATLAS.WINDOWS[0]);
+    }
+    panel(hx, zBack, 0, -1, 0, 1.7, 4.05, 5.45, ATLAS.WINDOWS[2]);
+
+    // ---- name board over the gate ----
+    this.addHomeNamePlate(hx, 3.18, gz + 0.19, h.hi, `${h.n}  ·  CIVIL LINES`);
+
+    // ---- collision rings ----
+    const box = (bx0: number, bz0: number, bx1: number, bz1: number): void => {
+      this.homeColliders.push({
+        id: 0, stamp: 0, pts: [bx0, bz0, bx1, bz0, bx1, bz1, bx0, bz1],
+        minX: bx0, minZ: bz0, maxX: bx1, maxZ: bz1,
+      });
+    };
+    box(x0 - 0.3, zBack - 0.3, x1 + 0.3, zFront + 0.3);          // house block
+    box(px0 - 0.2, gz - 0.16, hx - gateHalf, gz + 0.16);          // front wall left
+    box(hx + gateHalf, gz - 0.16, px1 + 0.2, gz + 0.16);          // front wall right
+    box(px0 - 0.16, zBack, px0 + 0.16, gz);                       // west boundary wall
+    box(px1 - 0.16, zBack, px1 + 0.16, gz);                       // east boundary wall
+    box(px0, zBack - 0.16, px1, zBack + 0.16);                    // back wall
+    for (const sx of [-1, 1]) {
+      const px = hx + sx * (gateHalf + 0.15);
+      box(px - 0.26, gz - 0.26, px + 0.26, gz + 0.26);           // gate pillars
+      const gx = hx + sx * (gateHalf - 0.34);
+      box(gx - 0.07, gz - 1.84, gx + 0.07, gz - 0.02);            // open gate leaves
+      const cx = hx + sx * 3.3;
+      box(cx - 0.18, zFront + porchDepth - 0.43, cx + 0.18, zFront + porchDepth - 0.07); // porch columns
+    }
+
+    this.flushInto('landmark-home-wall', this.homeWall, this.mats.wall);
+    this.flushInto('landmark-home-detail', this.homeDetail, this.mats.detail);
+    this.flushInto('landmark-home-concrete', this.homeConcrete, this.mats.concrete);
+  }
+
+  private addHomeNamePlate(x: number, y: number, z: number, hi: string, en: string): void {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1024; canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.fillStyle = '#5a1712';
+    ctx.fillRect(0, 0, 1024, 128);
+    ctx.strokeStyle = '#ffd23f';
+    ctx.lineWidth = 7;
+    ctx.strokeRect(8, 8, 1008, 112);
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#ffe9a8';
+    ctx.font = "900 46px 'Noto Sans Devanagari','Nirmala UI','Mangal',Arial,sans-serif";
+    ctx.fillText(hi, 512, 42);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = "900 30px Impact,'Arial Black',Arial,sans-serif";
+    ctx.fillText(en.toUpperCase(), 512, 96);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.1, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.35 });
+    const plate = new THREE.Mesh(new THREE.PlaneGeometry(6.4, 0.8), mat);
+    plate.position.set(x, y, z);
+    plate.name = 'home-nameplate';
+    this.group.add(plate);
+    this.homeSignMaterial = mat;
+  }
+
+  /** Register the house walls and gate with the collision hash (call once after ChunkManager exists). */
+  addColliders(hash: SpatialHash): void {
+    for (const c of this.homeColliders) hash.addCollider('landmark-home', c);
   }
 
   // -------------------------------------------------------------------------
@@ -328,12 +508,12 @@ export class Landmarks {
   }
 
   /** Build a GeoBuilder into (or replace) a named static mesh in the landmark group. */
-  private flushInto(name: string, gb: GeoBuilder): void {
+  private flushInto(name: string, gb: GeoBuilder, mat: THREE.Material = this.mats.concrete): void {
     const geo = gb.build();
     gb.clear();
     const existing = this.group.getObjectByName(name) as THREE.Mesh | undefined;
     if (geo) {
-      const mesh = new THREE.Mesh(geo, this.mats.concrete);
+      const mesh = new THREE.Mesh(geo, mat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
       mesh.name = name;
@@ -348,16 +528,21 @@ export class Landmarks {
 
   setNight(night: boolean): void {
     if (this.signMaterial) this.signMaterial.emissiveIntensity = night ? 1.1 : 0.3;
+    if (this.homeSignMaterial) this.homeSignMaterial.emissiveIntensity = night ? 1.05 : 0.35;
   }
 
   dispose(): void {
+    const shared = new Set<THREE.Material>([
+      this.mats.concrete, this.mats.metal, this.mats.wall, this.mats.detail, this.mats.roof, this.mats.trunk,
+    ]);
     this.group.traverse((o) => {
       const m = o as THREE.Mesh;
       if (m.isMesh) {
         m.geometry.dispose();
         const mat = m.material as THREE.MeshStandardMaterial;
+        if (shared.has(mat)) return;
         if (mat.map) mat.map.dispose();
-        if (mat !== this.mats.concrete && mat !== this.mats.metal) mat.dispose();
+        mat.dispose();
       }
     });
     this.scene.remove(this.group);

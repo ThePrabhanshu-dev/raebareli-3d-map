@@ -78,6 +78,7 @@ class Game {
   private paused = false;
   private debugOn = false;
   private cash = 500;
+  private steerScale = 1;
   private heat = 0;
   private stars = 0;
   private sinceCrime = 0;
@@ -131,7 +132,10 @@ class Game {
     this.hud.setLoading(0.28, 'Preparing landmarks (Rae Bareli Junction, chaurahas, ramps)…');
     this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
     this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
+    this.landmarks.addColliders(this.mgr.hash);
     this.world = { hash: this.mgr.hash, landmarks: this.landmarks };
+    const home = this.manifest.landmarks.home;
+    if (home) this.hud.setStartLocation(`${home.n} · Civil Lines, Raebareli`);
 
     // preload around the railway station first so the parked train finds the real track
     const station = this.manifest.landmarks.station;
@@ -212,8 +216,17 @@ class Game {
     };
     this.hud.onSkipMission = () => { this.missions.next(); };
     this.hud.onRestartMission = () => { this.missions.startCurrent(); };
+    this.hud.onTimePick = (i) => {
+      this.dayNight.setPreset(i);
+      this.applyTimeUI();
+    };
+    this.hud.onSteerPick = (mode) => {
+      this.steerScale = mode === 'soft' ? 0.7 : mode === 'strong' ? 1.3 : 1;
+    };
 
     window.addEventListener('resize', () => this.onResize());
+    window.addEventListener('orientationchange', () => { this.onResize(); setTimeout(() => this.onResize(), 250); });
+    window.visualViewport?.addEventListener('resize', () => this.onResize());
 
     this.onResize();
     this.applyQuality();
@@ -239,26 +252,34 @@ class Game {
   private spawnDrivables(x: number, z: number, yaw: number): void {
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
     const rx = Math.cos(yaw), rz = -Math.sin(yaw);
-    const defs: { type: VehicleType; lat: number; along: number; flip: boolean; variant: number }[] = [
-      { type: 'scorpio', lat: -2.2, along: 9, flip: false, variant: 0 },
-      { type: 'hatchback', lat: -2.2, along: 16.5, flip: false, variant: 0 },
-      { type: 'auto', lat: 2.1, along: 7.5, flip: true, variant: 0 },
-      { type: 'bike', lat: 2.15, along: 12, flip: true, variant: 0 },
-      { type: 'police', lat: 2.25, along: 18, flip: true, variant: 0 },
-    ];
+    const home = this.manifest.landmarks.home;
+    let defs: { type: VehicleType; x: number; z: number; yaw: number; variant: number }[];
+    if (home) {
+      // Start at Prabhanshu Shukla's house: the Scorpio waits under the porch,
+      // the other vehicles are parked along the lane right outside the gate.
+      const laneZ = home.gateZ + 1.7;
+      defs = [
+        { type: 'scorpio', x: home.x, z: home.z - 4.15, yaw: 0, variant: 0 },
+        { type: 'hatchback', x: home.x + 10.6, z: laneZ, yaw: Math.PI / 2, variant: 0 },
+        { type: 'auto', x: home.x + 16.2, z: laneZ, yaw: Math.PI / 2, variant: 0 },
+        { type: 'bike', x: home.x + 21.2, z: laneZ, yaw: Math.PI / 2, variant: 0 },
+        { type: 'police', x: home.x - 20, z: laneZ, yaw: -Math.PI / 2, variant: 0 },
+      ];
+    } else {
+      defs = [
+        { type: 'scorpio', x: x + fx * 9 + rx * -2.2, z: z + fz * 9 + rz * -2.2, yaw, variant: 0 },
+        { type: 'hatchback', x: x + fx * 16.5 + rx * -2.2, z: z + fz * 16.5 + rz * -2.2, yaw, variant: 0 },
+        { type: 'auto', x: x + fx * 7.5 + rx * 2.1, z: z + fz * 7.5 + rz * 2.1, yaw: yaw + Math.PI, variant: 0 },
+        { type: 'bike', x: x + fx * 12 + rx * 2.15, z: z + fz * 12 + rz * 2.15, yaw: yaw + Math.PI, variant: 0 },
+        { type: 'police', x: x + fx * 18 + rx * 2.25, z: z + fz * 18 + rz * 2.25, yaw: yaw + Math.PI, variant: 0 },
+      ];
+    }
     for (const d of defs) {
       const v = new Vehicle(d.type, d.variant);
-      let px = x + fx * d.along + rx * d.lat;
-      let pz = z + fz * d.along + rz * d.lat;
-      // keep clear of buildings (parked slightly along the road if blocked)
-      for (let k = 0; k < 5; k++) {
-        if (!this.mgr.hash.pointBlocked(px, pz)) break;
-        px += fx * 3.5;
-        pz += fz * 3.5;
-      }
-      const pos = { x: px, z: pz };
+      const pos = { x: d.x, z: d.z };
+      // keep clear of buildings and walls
       this.mgr.hash.resolveCircle(pos, VEHICLE_SPECS[d.type].radius);
-      v.place(pos.x, pos.z, d.flip ? yaw + Math.PI : yaw);
+      v.place(pos.x, pos.z, d.yaw);
       v.tag = 'parked';
       this.drivables.push(v);
       this.scene.add(v.root);
@@ -295,6 +316,13 @@ class Game {
     // zones
     for (const z of m.zones) {
       entries.push({ label: z.n, sub: `${z.k} · ${dist(z.x, z.z)}`, kind: 'AREA', x: z.x, z: z.z });
+    }
+    // start location: Prabhanshu Shukla's house
+    const homeSpot = m.landmarks.home;
+    if (homeSpot) {
+      entries.push({
+        label: homeSpot.n, sub: `${homeSpot.hi} · Civil Lines · ${dist(homeSpot.x, homeSpot.z)}`, kind: 'HOME', x: homeSpot.x, z: homeSpot.z,
+      });
     }
     // chaurahas
     m.landmarks.chaurahas.forEach((c, i) => {
@@ -352,7 +380,14 @@ class Game {
   }
 
   private onResize(): void {
-    const w = window.innerWidth, h = window.innerHeight;
+    // Use the visual viewport so phones with a retracting URL bar get the real visible height.
+    const vv = window.visualViewport;
+    const w = Math.max(1, Math.round(vv ? vv.width : window.innerWidth));
+    const h = Math.max(1, Math.round(vv ? vv.height : window.innerHeight));
+    document.documentElement.style.setProperty('--app-w', `${w}px`);
+    document.documentElement.style.setProperty('--app-h', `${h}px`);
+    const rot = document.getElementById('rotate-hint');
+    if (rot && this.touch) rot.classList.toggle('hidden', !(this.touch.isTouchDevice && h > w));
     if (w === this.resizeW && h === this.resizeH) return;
     this.resizeW = w; this.resizeH = h;
     this.rig.resize(w, h);
@@ -373,7 +408,15 @@ class Game {
     this.rig.snap();
     this.hud.setCash(this.cash);
     this.missions.startCurrent();
-    this.hud.toast('Welcome to Raebareli! Walk, ride or drive the real streets.', 4200);
+    const home = this.manifest.landmarks.home;
+    this.hud.toast(
+      home
+        ? (this.touch.isTouchDevice
+          ? "You start at Prabhanshu Shukla's house. Push the stick to walk, tap ENTER to drive the Scorpio."
+          : "You start at Prabhanshu Shukla's house. Walk up and press F to drive the Scorpio.")
+        : 'Welcome to Raebareli! Walk, ride or drive the real streets.',
+      5200,
+    );
   }
 
   private setPaused(p: boolean): void {
@@ -586,7 +629,7 @@ class Game {
     const right = inp.any('KeyD', 'ArrowRight');
     return {
       throttle: (up ? 1 : 0) - (down ? 1 : 0),
-      steer: (right ? 1 : 0) - (left ? 1 : 0),
+      steer: Math.max(-1, Math.min(1, ((right ? 1 : 0) - (left ? 1 : 0)) * this.steerScale)),
       handbrake: inp.isDown('Space'),
       nitro: inp.any('ShiftLeft', 'ShiftRight'),
     };
@@ -625,6 +668,8 @@ class Game {
       const jump = inp.wasPressed('Space');
       if (jump) this.audio.play('jump');
       this.player.update(dt, { forward: f, strafe: s, jump, sprint: inp.any('ShiftLeft', 'ShiftRight') }, camHeading, this.mgr.hash, this.landmarks);
+      // punch on foot: X key, PUNCH touch button, or a quick left click on the canvas
+      if (inp.wasPressed('KeyX') || inp.wasClicked()) this.tryPunch();
       px = this.player.x; pz = this.player.z;
       this.skidPrevValid = false;
     }
@@ -677,6 +722,12 @@ class Game {
   }
   private rigLookX = 0;
   private rigLookZ = 0;
+
+  private tryPunch(): void {
+    this.player.punch();
+    // PedestrianAI.punch() calls onPedHit (heat, toast, sound) when someone is hit
+    this.peds.punch(this.player.x, this.player.z, this.player.yaw);
+  }
 
   private resolveVehicleBumps(v: Vehicle, prevSpeed: number): void {
     const others: Vehicle[] = [];
@@ -915,6 +966,12 @@ class Game {
           }
         }
       }
+      // standing at (or next to) Prabhanshu Shukla's house shows its name
+      const home = this.manifest.landmarks.home;
+      if (home && Math.hypot(px - home.x, pz - home.gateZ) < 32) {
+        name = 'Shukla Nivas';
+        sub = "PRABHANSHU SHUKLA'S HOUSE · CIVIL LINES";
+      }
       this.hud.setStreet(name, sub);
       // zone toast on entering a new area
       let area = name;
@@ -943,6 +1000,7 @@ class Game {
       else gear = '5';
     } else if (this.player.speed > 5.4) gear = 'RUN';
     this.hud.setSpeed(kmh, gear, v ? v.spec.name : 'On foot', v ? v.nitro : 0, !!v && v.nitroActive, !!v);
+    this.touch.setMode(!!v);
 
     // floating prompt
     if (v) {

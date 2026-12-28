@@ -43,6 +43,8 @@ export class Hud {
   private camBadge = $('cam-badge');
   private debugEl = $('debug');
   private minimapWrap = $('minimap-wrap');
+  private hudTl = $('hud-tl');
+  private hudTr = $('hud-tr');
 
   // search
   private searchOverlay = $('search-overlay');
@@ -78,6 +80,8 @@ export class Hud {
   onMute: (() => void) | null = null;
   onSkipMission: (() => void) | null = null;
   onRestartMission: (() => void) | null = null;
+  onTimePick: ((presetIndex: number) => void) | null = null;
+  onSteerPick: ((mode: string) => void) | null = null;
 
   constructor() {
     // wanted star glyphs
@@ -114,6 +118,25 @@ export class Hud {
     this.btnMute.addEventListener('click', () => this.onMute?.());
     $('btn-skip-mission').addEventListener('click', () => this.onSkipMission?.());
     $('btn-restart-mission').addEventListener('click', () => this.onRestartMission?.());
+    // start screen options (time of day / steering strength)
+    document.querySelectorAll<HTMLButtonElement>('#time-opts .q-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll<HTMLButtonElement>('#time-opts .q-btn').forEach((o) => o.classList.toggle('active', o === b));
+        this.onTimePick?.(parseInt(b.dataset.t ?? '2', 10));
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('#steer-opts .q-btn').forEach((b) => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll<HTMLButtonElement>('#steer-opts .q-btn').forEach((o) => o.classList.toggle('active', o === b));
+        this.onSteerPick?.(b.dataset.s ?? 'normal');
+      });
+    });
+  }
+
+  /** Start location shown on the loading screen (e.g. Prabhanshu Shukla's House). */
+  setStartLocation(text: string): void {
+    const el = document.getElementById('start-loc');
+    if (el) el.textContent = text;
   }
 
   // ----------------------------- loading --------------------------------
@@ -209,7 +232,14 @@ export class Hud {
   toast(text: string, ms = 2800): void {
     this.toastEl.textContent = text;
     this.toastEl.classList.remove('hidden');
+    this.positionToast();
     this.toastTimer = ms / 1000;
+  }
+  /** Keep the toast below the top HUD cards on every screen size. */
+  private positionToast(): void {
+    const top = Math.max(this.hudTl.getBoundingClientRect().bottom, this.hudTr.getBoundingClientRect().bottom) + 8;
+    const v = `${Math.round(top)}px`;
+    if (this.toastEl.style.top !== v) this.toastEl.style.top = v;
   }
   banner(title: string, text: string, ms = 2800): void {
     this.bannerEl.innerHTML = '';
@@ -232,6 +262,7 @@ export class Hud {
   /** per-frame HUD timers */
   tick(dt: number): void {
     if (this.toastTimer > 0) {
+      this.positionToast();
       this.toastTimer -= dt;
       if (this.toastTimer <= 0) this.toastEl.classList.add('hidden');
     }

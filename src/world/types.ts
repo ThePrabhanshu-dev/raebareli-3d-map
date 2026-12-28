@@ -110,6 +110,19 @@ export interface StuntSpot {
   name: string;
 }
 
+export interface HomeSpot {
+  /** display name: "Prabhanshu Shukla's House" */
+  n: string;
+  /** Hindi name board text */
+  hi: string;
+  /** player start position (inside the gate, facing the lane) */
+  x: number;
+  z: number;
+  yaw: number;
+  /** z of the front boundary wall and gate */
+  gateZ: number;
+}
+
 export interface Manifest {
   name: string;
   version: number;
@@ -127,6 +140,7 @@ export interface Manifest {
     station: { n: string; x: number; z: number } | null;
     chaurahas: Chauraha[];
     stunts: StuntSpot[];
+    home?: HomeSpot | null;
     spawn: { x: number; z: number; yaw: number; label: string };
   };
   spawn: { x: number; z: number; yaw: number; label: string };

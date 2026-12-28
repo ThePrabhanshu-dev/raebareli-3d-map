@@ -15,6 +15,9 @@ export class TouchControls {
   private centerX = 0;
   private centerY = 0;
   private held = new Set<string>();
+  private driveMode: boolean | null = null;
+  private btnF: HTMLButtonElement | null = null;
+  private btnSpace: HTMLButtonElement | null = null;
 
   constructor(input: Input) {
     this.input = input;
@@ -65,6 +68,8 @@ export class TouchControls {
     document.querySelectorAll<HTMLButtonElement>('#touch-buttons .tbtn').forEach((btn) => {
       const code = btn.dataset.key ?? '';
       if (!code) return;
+      if (code === 'KeyF') this.btnF = btn;
+      if (code === 'Space') this.btnSpace = btn;
       const down = (e: PointerEvent): void => {
         e.preventDefault();
         this.input.press(code);
@@ -95,6 +100,14 @@ export class TouchControls {
       this.held.delete(code);
       this.input.release(code);
     }
+  }
+
+  /** Relabel action buttons for driving (F = enter/exit, Space = handbrake drift). */
+  setMode(driving: boolean): void {
+    if (this.driveMode === driving) return;
+    this.driveMode = driving;
+    if (this.btnF) this.btnF.textContent = driving ? 'EXIT' : 'ENTER';
+    if (this.btnSpace) this.btnSpace.textContent = driving ? 'DRIFT' : 'JUMP';
   }
 
   reset(): void {

@@ -866,6 +866,20 @@ async function main() {
     spawn = { x: n0[0], z: n0[1], yaw: rnd(yaw, 3), label: spawn.label };
   }
 
+  // Start location: Prabhanshu Shukla's house. A custom courtyard home on the
+  // Civil Lines service lane, built by src/world/Landmarks.ts from these coords.
+  // The player starts just inside the gate, facing the house and its name board,
+  // with the SUV parked under the porch right in front of them.
+  const home = {
+    n: "Prabhanshu Shukla's House",
+    hi: 'प्रभांशु शुक्ला निवास',
+    x: 62,
+    z: -14.55,
+    yaw: Math.PI,
+    gateZ: -13.6,
+  };
+  spawn = { x: home.x, z: home.z, yaw: home.yaw, label: home.n };
+
   // World bounds in meters (minZ is north, maxZ is south because North = -Z)
   const BOUNDS = {
     minX: rnd(Math.min(project(0, BBOX.west)[0], project(0, BBOX.east)[0]), 1),
@@ -951,6 +965,7 @@ async function main() {
       station: stationPoi ? { n: stationPoi.n, x: stationPoi.x, z: stationPoi.z } : null,
       chaurahas: pickedChaurahas,
       stunts,
+      home,
       spawn,
     },
     spawn,
