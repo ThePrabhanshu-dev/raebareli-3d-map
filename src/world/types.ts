@@ -27,6 +27,8 @@ export interface BuildingItem {
   h: number;
   /** silhouette: 0 none, 1 shikhara, 2 dome */
   s: number;
+  /** base elevation in meters (relative to the map origin), sampled from real DEM */
+  e?: number;
   n?: string;
   p: number[];
 }
@@ -78,6 +80,10 @@ export interface ChunkData {
   rails: RailPiece[];
   greens: GreenArea[];
   pois: PoiItem[];
+  /** real-terrain height grid (terrainN x terrainN) sampled from the DEM, meters relative to origin */
+  terrain?: number[];
+  terrainN?: number;
+  terrainStep?: number;
 }
 
 export interface StreetInfo {
@@ -121,6 +127,8 @@ export interface HomeSpot {
   yaw: number;
   /** z of the front boundary wall and gate */
   gateZ: number;
+  /** base elevation in meters (relative to the map origin), sampled from the real DEM */
+  y?: number;
 }
 
 export interface Manifest {

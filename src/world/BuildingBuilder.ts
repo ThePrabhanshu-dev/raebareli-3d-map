@@ -68,8 +68,8 @@ function addPanel(
   const t0 = tCenter - width / 2, t1 = tCenter + width / 2;
   const blx = ax + dirX * t0 + nX * lift, blz = az + dirZ * t0 + nZ * lift;
   const brx = ax + dirX * t1 + nX * lift, brz = az + dirZ * t1 + nZ * lift;
-  const bl: number[] = [blx, y0, blz], br: number[] = [brx, y0, brz];
-  const tl: number[] = [blx, y1, blz], tr: number[] = [brx, y1, brz];
+  const bl: number[] = [blx, y0 + BUILDING_BASE_Y, blz], br: number[] = [brx, y0 + BUILDING_BASE_Y, brz];
+  const tl: number[] = [blx, y1 + BUILDING_BASE_Y, blz], tr: number[] = [brx, y1 + BUILDING_BASE_Y, brz];
   if (areaPos) {
     // outward normal = (dirZ, -dirX): order (bl, tl, tr, br)
     detail.addQuad(bl, tl, tr, br, [u0, v0], [u0, v1], [u1, v1], [u1, v0], r, g, b, nX, 0, nZ);
@@ -85,7 +85,7 @@ function addAwning(
 ): void {
   const [u0, v0, u1, v1] = atlasUV(cell);
   const t0 = tCenter - width / 2, t1 = tCenter + width / 2;
-  const yIn = 2.62, yOut = 2.16, out = 1.3;
+  const yIn = 2.62 + BUILDING_BASE_Y, yOut = 2.16 + BUILDING_BASE_Y, out = 1.3;
   const il: number[] = [ax + dirX * t0 + nX * 0.06, yIn, az + dirZ * t0 + nZ * 0.06];
   const ir: number[] = [ax + dirX * t1 + nX * 0.06, yIn, az + dirZ * t1 + nZ * 0.06];
   const ol: number[] = [ax + dirX * t0 + nX * out, yOut, az + dirZ * t0 + nZ * out];
@@ -97,6 +97,8 @@ function addAwning(
     detail.addQuad(il, ir, or, ol, [u0, v1], [u1, v1], [u1, v0], [u0, v0], r, g, b, nX * 0.4, -0.85, nZ * 0.4);
   }
 }
+
+let BUILDING_BASE_Y = 0;
 
 export function buildBuildingGeometry(chunk: ChunkData, wall: GeoBuilder, detail: GeoBuilder): BuildingBuildResult {
   const boxes: RoofProp[] = [];
@@ -120,6 +122,8 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   const shade = 0.86 + rnd() * 0.2;
   const wr = tint[0] * shade, wg = tint[1] * shade, wb = tint[2] * shade;
   const h = Math.max(2.6, bld.h);
+  BUILDING_BASE_Y = bld.e ?? 0;
+  const baseY = BUILDING_BASE_Y;
   const area = ringSignedArea(p);
   const areaPos = area > 0;
 
@@ -147,8 +151,8 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
     // outward normal: (dz,-dx) when ring is CCW-positive in (x,z)
     const nX = areaPos ? dirZ : -dirZ;
     const nZ = areaPos ? -dirX : dirX;
-    const aBot: number[] = [ax, 0, az], bBot: number[] = [bx, 0, bz];
-    const aTop: number[] = [ax, h, az], bTop: number[] = [bx, h, bz];
+    const aBot: number[] = [ax, baseY, az], bBot: number[] = [bx, baseY, bz];
+    const aTop: number[] = [ax, baseY + h, az], bTop: number[] = [bx, baseY + h, bz];
     const u0 = perim / 3.4, u1 = (perim + L) / 3.4;
     const v0 = 0, v1 = h / 3.4;
     if (areaPos) {
@@ -169,9 +173,9 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   const rr = 0.5 * shade, rg = 0.49 * shade, rb = 0.46 * shade;
   for (const t of tri) {
     const a = t[0], b = t[1], c = t[2];
-    const A: number[] = [p[a * 2], h, p[a * 2 + 1]];
-    const B: number[] = [p[b * 2], h, p[b * 2 + 1]];
-    const C: number[] = [p[c * 2], h, p[c * 2 + 1]];
+    const A: number[] = [p[a * 2], baseY + h, p[a * 2 + 1]];
+    const B: number[] = [p[b * 2], baseY + h, p[b * 2 + 1]];
+    const C: number[] = [p[c * 2], baseY + h, p[c * 2 + 1]];
     // choose the winding whose geometric normal points up (+y), whatever the ring orientation was
     const uA = [A[0] / 3.4, A[2] / 3.4], uB = [B[0] / 3.4, B[2] / 3.4], uC = [C[0] / 3.4, C[2] / 3.4];
     const ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
@@ -186,7 +190,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
     const baseR = Math.max(1.1, Math.min(w, d) * 0.2);
     const towerH = Math.max(4.5, Math.min(h * 0.95, 13));
     const tiers = 6;
-    let y = h;
+    let y = baseY + h;
     for (let k = 0; k < tiers; k++) {
       const t0 = k / tiers, t1 = (k + 1) / tiers;
       const r0 = baseR * (1 - 0.62 * Math.pow(t0, 1.25));
@@ -206,16 +210,16 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
     const sx = cx, sz = cz;
     const baseR = Math.max(1.1, Math.min(w, d) * 0.26);
     const drumH = 1.6 + baseR * 0.3;
-    wall.addCylinder(sx, sz, h, h + drumH, baseR, baseR, 12, 0.92, 0.92, 0.9, false);
-    wall.addDome(sx, sz, h + drumH, baseR * 1.06, baseR * 1.25, 12, 4, 0.95, 0.94, 0.92);
-    wall.addCylinder(sx, sz, h + drumH + baseR * 1.22, h + drumH + baseR * 1.22 + 1.4, 0.09, 0.02, 6, 0.9, 0.75, 0.3, false);
+    wall.addCylinder(sx, sz, baseY + h, baseY + h + drumH, baseR, baseR, 12, 0.92, 0.92, 0.9, false);
+    wall.addDome(sx, sz, baseY + h + drumH, baseR * 1.06, baseR * 1.25, 12, 4, 0.95, 0.94, 0.92);
+    wall.addCylinder(sx, sz, baseY + h + drumH + baseR * 1.22, baseY + h + drumH + baseR * 1.22 + 1.4, 0.09, 0.02, 6, 0.9, 0.75, 0.3, false);
     // two slender minaret-like side towers
     const mh = Math.max(3.5, Math.min(h * 0.7, 8));
     for (const sgn of [-1, 1]) {
       const mx = sx + sgn * (w * 0.36), mz = sz;
       if (mx < minX - 0.5 || mx > maxX + 0.5) continue;
-      wall.addCylinder(mx, mz, h, h + mh, 0.42, 0.3, 8, 0.93, 0.9, 0.86, false);
-      wall.addDome(mx, mz, h + mh, 0.42, 0.55, 8, 2, 0.92, 0.88, 0.82);
+      wall.addCylinder(mx, mz, baseY + h, baseY + h + mh, 0.42, 0.3, 8, 0.93, 0.9, 0.86, false);
+      wall.addDome(mx, mz, baseY + h + mh, 0.42, 0.55, 8, 2, 0.92, 0.88, 0.82);
     }
   }
 
@@ -227,7 +231,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
     if (bboxArea > 0 && bboxArea <= Math.abs(area) * 1.7 && bboxArea <= 520 && w <= 28 && d <= 28) {
       // parapet slab cap (slight overhang)
       const g = 0.58 + rnd() * 0.12;
-      boxes.push({ x: (minX + maxX) / 2, y: h + 0.14, z: (minZ + maxZ) / 2, sx: w + 0.32, sy: 0.4, sz: d + 0.32, yaw: 0, r: g, g: g * 0.97, b: g * 0.92 });
+      boxes.push({ x: (minX + maxX) / 2, y: baseY + h + 0.14, z: (minZ + maxZ) / 2, sx: w + 0.32, sy: 0.4, sz: d + 0.32, yaw: 0, r: g, g: g * 0.97, b: g * 0.92 });
     }
     if (kind !== 4) {
       // Sintex-style black water tanks
@@ -236,7 +240,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
         for (let k = 0; k < count; k++) {
           const tx = minX + w * (0.25 + rnd() * 0.5), tz = minZ + d * (0.25 + rnd() * 0.5);
           const s = 0.9 + rnd() * 0.35;
-          tanks.push({ x: tx, y: h + 0.36 + 0.55 * s, z: tz, sx: 1.05 * s, sy: 1.1 * s, sz: 1.05 * s, yaw: 0, r: 0.06, g: 0.06, b: 0.07 });
+          tanks.push({ x: tx, y: baseY + h + 0.36 + 0.55 * s, z: tz, sx: 1.05 * s, sy: 1.1 * s, sz: 1.05 * s, yaw: 0, r: 0.06, g: 0.06, b: 0.07 });
         }
       }
       // AC outdoor units
@@ -245,7 +249,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
         for (let k = 0; k < count; k++) {
           const ax = minX + 0.6 + rnd() * Math.max(0.1, w - 1.2);
           const az = minZ + 0.6 + rnd() * Math.max(0.1, d - 1.2);
-          boxes.push({ x: ax, y: h + 0.36 + 0.27, z: az, sx: 0.86, sy: 0.54, sz: 0.36, yaw: rnd() < 0.5 ? 0 : Math.PI / 2, r: 0.86, g: 0.86, b: 0.84 });
+          boxes.push({ x: ax, y: baseY + h + 0.36 + 0.27, z: az, sx: 0.86, sy: 0.54, sz: 0.36, yaw: rnd() < 0.5 ? 0 : Math.PI / 2, r: 0.86, g: 0.86, b: 0.84 });
         }
       }
     }

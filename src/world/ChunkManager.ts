@@ -100,15 +100,6 @@ export class ChunkManager {
     this.base = base;
     this.props = new PropsField(scene, mats);
     this.hash.setBounds(manifest.bounds);
-
-    // base ground plane under everything (covers gaps between chunks)
-    const span = Math.max(manifest.bounds.maxX - manifest.bounds.minX, manifest.bounds.maxZ - manifest.bounds.minZ) + 4000;
-    const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), mats.ground);
-    ground.rotation.x = -Math.PI / 2;
-    ground.position.set((manifest.bounds.minX + manifest.bounds.maxX) / 2, -0.06, (manifest.bounds.minZ + manifest.bounds.maxZ) / 2);
-    ground.receiveShadow = true;
-    ground.name = 'ground';
-    scene.add(ground);
   }
 
   static key(cx: number, cz: number): string {
@@ -327,6 +318,41 @@ export class ChunkManager {
     // roadside trees
     trees.push(...roadsideTreeSpots(segments, data.cx, data.cz));
 
+    // ---- terrain (real elevation grid) -------------------------------------
+    const terrain = new GeoBuilder();
+    const tN = data.terrainN ?? 11;
+    const tStep = data.terrainStep ?? 25;
+    const tGrid = data.terrain;
+    if (tGrid && tGrid.length >= tN * tN) {
+      const baseX = data.cx * CS;
+      const baseZ = data.cz * CS;
+      for (let iz = 0; iz < tN - 1; iz++) {
+        for (let ix = 0; ix < tN - 1; ix++) {
+          const i0 = iz * tN + ix;
+          const i1 = iz * tN + (ix + 1);
+          const i2 = (iz + 1) * tN + (ix + 1);
+          const i3 = (iz + 1) * tN + ix;
+          const x0 = baseX + ix * tStep, z0 = baseZ + iz * tStep;
+          const x1 = baseX + (ix + 1) * tStep, z1 = baseZ + (iz + 1) * tStep;
+          const A: number[] = [x0, tGrid[i0], z0];
+          const B: number[] = [x1, tGrid[i1], z0];
+          const C: number[] = [x1, tGrid[i2], z1];
+          const D: number[] = [x0, tGrid[i3], z1];
+          const uA = [x0 * 0.08, z0 * 0.08];
+          const uB = [x1 * 0.08, z0 * 0.08];
+          const uC = [x1 * 0.08, z1 * 0.08];
+          const uD = [x0 * 0.08, z1 * 0.08];
+          // two triangles (A,B,C) and (A,C,D) with upward winding
+          const ny1 = (B[2]-A[2])*(C[0]-A[0]) - (B[0]-A[0])*(C[2]-A[2]);
+          if (ny1 >= 0) terrain.addTri(A, B, C, uA, uB, uC, 0.55, 0.56, 0.5, 0, 1, 0);
+          else terrain.addTri(A, C, B, uA, uC, uB, 0.55, 0.56, 0.5, 0, 1, 0);
+          const ny2 = (C[2]-A[2])*(D[0]-A[0]) - (C[0]-A[0])*(D[2]-A[2]);
+          if (ny2 >= 0) terrain.addTri(A, C, D, uA, uC, uD, 0.55, 0.56, 0.5, 0, 1, 0);
+          else terrain.addTri(A, D, C, uA, uD, uC, 0.55, 0.56, 0.5, 0, 1, 0);
+        }
+      }
+    }
+
     // ---- meshes -------------------------------------------------------------
     const group = new THREE.Group();
     group.name = `chunk_${key}`;
@@ -353,6 +379,7 @@ export class ChunkManager {
     addMesh(grass, m.grass, { receive: true, name: 'grass' });
     addMesh(rail, m.rail, { receive: true, name: 'rail' });
     addMesh(water, m.water, { receive: false, renderOrder: 1, name: 'water' });
+    addMesh(terrain, m.ground, { receive: true, name: 'terrain' });
 
     // roof props: parapet slabs + AC units (unit box) and water tanks (unit cylinder)
     if (boxes.length || tanks.length) {
@@ -398,6 +425,31 @@ export class ChunkManager {
     }
     // instanced props
     this.props.addChunk(key, lights, trees);
+  }
+
+  /** Sample the real-terrain height (meters, relative to origin) at (x,z) from loaded/cached chunks. */
+  terrainHeightAt(x: number, z: number): number {
+    const cx = Math.floor(x / CS), cz = Math.floor(z / CS);
+    const key = ChunkManager.key(cx, cz);
+    let data = this.active.get(key)?.data;
+    if (!data) data = this.cache.get(key);
+    if (!data || !data.terrain || !data.terrainN || !data.terrainStep) return 0;
+    const n = data.terrainN;
+    const step = data.terrainStep;
+    const baseX = cx * CS, baseZ = cz * CS;
+    // local grid coords
+    let gx = (x - baseX) / step;
+    let gz = (z - baseZ) / step;
+    gx = Math.max(0, Math.min(n - 1, gx));
+    gz = Math.max(0, Math.min(n - 1, gz));
+    const x0 = Math.floor(gx), z0 = Math.floor(gz);
+    const x1 = Math.min(n - 1, x0 + 1), z1 = Math.min(n - 1, z0 + 1);
+    const fx = gx - x0, fz = gz - z0;
+    const h00 = data.terrain[z0 * n + x0];
+    const h10 = data.terrain[z0 * n + x1];
+    const h01 = data.terrain[z1 * n + x0];
+    const h11 = data.terrain[z1 * n + x1];
+    return h00 * (1 - fx) * (1 - fz) + h10 * fx * (1 - fz) + h01 * (1 - fx) * fz + h11 * fx * fz;
   }
 
   /** Radius of the pothole covering (x,z), or 0 when the point is on good road. */

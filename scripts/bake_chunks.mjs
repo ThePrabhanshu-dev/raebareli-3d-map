@@ -39,6 +39,47 @@ function unproject(x, z) {
 }
 
 const CS = 250; // chunk size in meters
+
+// -------------------------------------------------------------------------
+// Real elevation (SRTM 1-arc-second HGT, 30 m posting) sampling
+// -------------------------------------------------------------------------
+import { readFileSync as _readFileSync } from 'node:fs';
+const HGT_PATH = resolve(ROOT, 'data_raw', 'elevation', 'N26E081.hgt');
+const HGT_N = 3601; // samples per side (1 deg at 1 arc-sec)
+const HGT_TILE_LAT = 26; // south edge latitude of the tile
+const HGT_TILE_LON = 81; // west edge longitude of the tile
+const HGT_BUF = _readFileSync(HGT_PATH);
+function hgtElev(lat, lon) {
+  // HGT rows run from the north edge down; cols from the west edge east.
+  const row = (HGT_TILE_LAT + 1 - lat) * (HGT_N - 1);
+  const col = (lon - HGT_TILE_LON) * (HGT_N - 1);
+  const r0 = Math.max(0, Math.min(HGT_N - 2, Math.floor(row)));
+  const c0 = Math.max(0, Math.min(HGT_N - 2, Math.floor(col)));
+  const fr = row - r0, fc = col - c0;
+  const idx = (r, c) => (r * HGT_N + c) * 2;
+  const a = HGT_BUF.readInt16BE(idx(r0, c0));
+  const b = HGT_BUF.readInt16BE(idx(r0, c0 + 1));
+  const cc = HGT_BUF.readInt16BE(idx(r0 + 1, c0));
+  const d = HGT_BUF.readInt16BE(idx(r0 + 1, c0 + 1));
+  // voids are encoded as -32768; clamp to neighbours by treating as the average
+  const fix = (v) => (v === -32768 ? NaN : v);
+  const va = fix(a), vb = fix(b), vc = fix(cc), vd = fix(d);
+  const vals = [va, vb, vc, vd].filter((v) => Number.isFinite(v));
+  if (vals.length === 0) return 0;
+  const interp = (va, vb, vc, vd) => {
+    const A = Number.isFinite(va) ? va : (vb + vc) / 2;
+    const B = Number.isFinite(vb) ? vb : (va + vd) / 2;
+    const C = Number.isFinite(vc) ? vc : (va + vd) / 2;
+    const D = Number.isFinite(vd) ? vd : (vb + vc) / 2;
+    return A * (1 - fr) * (1 - fc) + B * (1 - fr) * fc + C * fr * (1 - fc) + D * fr * fc;
+  };
+  return interp(va, vb, vc, vd);
+}
+const ORIGIN_ELEV = hgtElev(ORIGIN_LAT, ORIGIN_LON);
+function sampleElev(x, z) {
+  const ll = unproject(x, z);
+  return hgtElev(ll.lat, ll.lon) - ORIGIN_ELEV;
+}
 const RDP_EPS = 0.4; // collinear simplification tolerance in meters
 const BBOX = { south: 26.185, west: 81.195, north: 26.265, east: 81.295 };
 // Projected extent of the bounding box (+ margin): features with centroids outside are stray data.
@@ -511,24 +552,26 @@ async function main() {
     }
     if (nameIdx !== undefined) streetNames[nameIdx].count++;
 
-    // elevation profile for bridges (deck 4.4m up, 30m ramps at both ends)
+    // elevation profile: real terrain for every road, plus bridge deck on top for bridges
     let total = 0;
     const cum = [0];
     for (let i = 1; i < simplified.length; i++) {
       total += dist2D(simplified[i - 1], simplified[i]);
       cum.push(total);
     }
+    const terrainElev = simplified.map((p) => sampleElev(p[0], p[1]));
     const BRIDGE_H = 4.4, RAMP = 30;
-    const elev = simplified.map((_, i) => {
-      if (!bridge) return 0;
+    const elev = simplified.map((p, i) => {
+      const base = terrainElev[i];
+      if (!bridge) return rnd(base, 2);
       const d = cum[i];
       const up = Math.min(1, d / RAMP);
       const dn = Math.min(1, (total - d) / RAMP);
       const t = Math.max(0, Math.min(up, dn));
       const s = t * t * (3 - 2 * t);
-      return rnd(BRIDGE_H * s, 2);
+      return rnd(base + BRIDGE_H * s, 2);
     });
-    const hasElev = bridge && elev.some((e) => e > 0.01);
+    const hasElev = elev.some((e) => Math.abs(e) > 0.005);
 
     // cut into chunk pieces (2m overlap at cut borders)
     const pts3 = simplified.map((p, i) => ({ x: p[0], z: p[1], y: elev[i] }));
@@ -617,8 +660,10 @@ async function main() {
     const rx = Math.max(minX, Math.min(maxX, cxw)), rz = Math.max(minZ, Math.min(maxZ, czw));
     const [cx, cz] = chunkOf(rx, rz);
     const spec = buildingSpec(id, tags);
+    const baseElev = sampleElev(cxw, czw);
     const entry = {
       id, t: spec.type.slice(0, 12), k: spec.kind, h: spec.height, s: spec.silhouette,
+      e: rnd(baseElev, 2),
       p: flatten(simp, 1),
     };
     if (tags.name) entry.n = String(tags.name).slice(0, 48);
@@ -875,6 +920,7 @@ async function main() {
     hi: 'प्रभांशु शुक्ला निवास',
     x: 62,
     z: -14.55,
+    y: rnd(sampleElev(62, -14.55), 2),
     yaw: Math.PI,
     gateZ: -13.6,
   };
@@ -914,11 +960,28 @@ async function main() {
   await mkdir(CHUNK_DIR, { recursive: true });
   const chunkIndex = [];
   let totalBytes = 0, maxBytes = 0, maxChunk = '';
+  // Bake a real-terrain height grid into every chunk (10 x 10 m steps -> 26 x 26 vertices).
+  const TERRAIN_STEP = 25;
+  const TERRAIN_N = Math.floor(CS / TERRAIN_STEP) + 1; // 11
+  for (const c of chunks.values()) {
+    const arr = [];
+    for (let iz = 0; iz < TERRAIN_N; iz++) {
+      for (let ix = 0; ix < TERRAIN_N; ix++) {
+        const x = c.cx * CS + ix * TERRAIN_STEP;
+        const z = c.cz * CS + iz * TERRAIN_STEP;
+        arr.push(rnd(sampleElev(x, z), 2));
+      }
+    }
+    c.terrain = arr;
+    c.terrainN = TERRAIN_N;
+    c.terrainStep = TERRAIN_STEP;
+  }
+
   const sortedKeys = [...chunks.keys()].sort();
   for (const key of sortedKeys) {
     const c = chunks.get(key);
     const counts = { r: c.roads.length, b: c.buildings.length, w: c.waterAreas.length + c.waterways.length, g: c.greens.length, p: c.pois.length, rail: c.rails.length };
-    const json = JSON.stringify({ cx: c.cx, cz: c.cz, ...counts, roads: c.roads, buildings: c.buildings, waterAreas: c.waterAreas, waterways: c.waterways, rails: c.rails, greens: c.greens, pois: c.pois });
+    const json = JSON.stringify({ cx: c.cx, cz: c.cz, ...counts, roads: c.roads, buildings: c.buildings, waterAreas: c.waterAreas, waterways: c.waterways, rails: c.rails, greens: c.greens, pois: c.pois, terrain: c.terrain, terrainN: c.terrainN, terrainStep: c.terrainStep });
     const name = `c_${c.cx}_${c.cz}.json`;
     await writeFile(resolve(CHUNK_DIR, name), json);
     const bytes = Buffer.byteLength(json);

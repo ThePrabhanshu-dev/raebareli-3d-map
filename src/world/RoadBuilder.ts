@@ -227,7 +227,7 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
   const segments: RoadSegment[] = [];
   const lights: LightSpot[] = [];
   const potholes: Pothole[] = [];
-  const vertexInfo = new Map<string, { ends: number; passes: number; w: number }>();
+  const vertexInfo = new Map<string, { ends: number; passes: number; w: number; y: number }>();
 
   for (const piece of chunk.roads) {
     const isMotor = MOTOR.has(piece.h);
@@ -282,9 +282,10 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
         const k = `${Math.round(pts[i].x * 4)}|${Math.round(pts[i].z * 4)}`;
         let info = vertexInfo.get(k);
         if (!info) {
-          info = { ends: 0, passes: 0, w: piece.w };
+          info = { ends: 0, passes: 0, w: piece.w, y: pts[i].y };
           vertexInfo.set(k, info);
         }
+        if (info.y === undefined) info.y = pts[i].y;
         if (isEnd) info.ends++;
         else info.passes++;
         if (piece.w > info.w) info.w = piece.w;
@@ -359,7 +360,7 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
     const [kx, kz] = k.split('|');
     const x = parseInt(kx, 10) / 4, z = parseInt(kz, 10) / 4;
     const radius = Math.min(14, Math.max(3.4, info.w * 0.78));
-    addJunctionPad(road, x, z, 0.062, radius);
+    addJunctionPad(road, x, z, (info.y ?? 0) + 0.062, radius);
   }
 
   return { segments, lights, potholes };

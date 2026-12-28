@@ -47,6 +47,8 @@ export class Landmarks {
   private mats: Materials;
   private group = new THREE.Group();
   private trainBuiltDone = false;
+  private terrainFn: ((x: number, z: number) => number) | null = null;
+  setTerrainSampler(fn: (x: number, z: number) => number): void { this.terrainFn = fn; }
 
   constructor(scene: THREE.Scene, manifest: Manifest, mats: Materials) {
     this.scene = scene;
@@ -69,6 +71,10 @@ export class Landmarks {
   private buildHome(manifest: Manifest): void {
     const h = manifest.landmarks.home;
     if (!h) return;
+    const baseY = h.y ?? 0;
+    const homeGroup = new THREE.Group();
+    homeGroup.position.y = baseY;
+    this.group.add(homeGroup);
     const W = this.homeWall, D = this.homeDetail, C = this.homeConcrete;
     const hx = h.x, gz = h.gateZ;
     const wuv = 1; // addBox UVs are in metres; the wall material repeats every 3.4 m
@@ -194,9 +200,9 @@ export class Landmarks {
       box(cx - 0.18, zFront + porchDepth - 0.43, cx + 0.18, zFront + porchDepth - 0.07); // porch columns
     }
 
-    this.flushInto('landmark-home-wall', this.homeWall, this.mats.wall);
-    this.flushInto('landmark-home-detail', this.homeDetail, this.mats.detail);
-    this.flushInto('landmark-home-concrete', this.homeConcrete, this.mats.concrete);
+    this.flushInto('landmark-home-wall', this.homeWall, this.mats.wall, homeGroup);
+    this.flushInto('landmark-home-detail', this.homeDetail, this.mats.detail, homeGroup);
+    this.flushInto('landmark-home-concrete', this.homeConcrete, this.mats.concrete, homeGroup);
   }
 
   private addHomeNamePlate(x: number, y: number, z: number, hi: string, en: string): void {
@@ -345,17 +351,21 @@ export class Landmarks {
     const bpt = P(0, 0, off + W + 4.2);
     g.addBox(bpt[0], bpt[2], 0, 4.2, 13, 3.6, 0.9, 0.78, 0.6, yaw);
     g.addBox(bpt[0], bpt[2], 4.2, 4.5, 13.4, 4.0, 0.55, 0.42, 0.36, yaw);
+    const baseY = this.terrainFn ? this.terrainFn(this.stationPos!.x, this.stationPos!.z) : 0;
+    const stationGroup = new THREE.Group();
+    stationGroup.position.y = baseY;
+    this.group.add(stationGroup);
     this.train.clear();
     this.buildTrainGeometry(hit.x, hit.z, hit.dx, hit.dz);
     // sign board
-    this.addSignBoard(P(0, 0, off + 1.3), yaw);
+    this.addSignBoard(P(0, 0, off + 1.3), yaw, baseY);
     // flush the station shell and the parked train into their own meshes
-    this.flushInto('landmark-station', this.station);
-    this.flushInto('landmark-train', this.train);
+    this.flushInto('landmark-station', this.station, this.mats.concrete, stationGroup);
+    this.flushInto('landmark-train', this.train, this.mats.concrete, stationGroup);
     void mgr;
   }
 
-  private addSignBoard(pos: number[], yaw: number): void {
+  private addSignBoard(pos: number[], yaw: number, baseY = 0): void {
     const c = Math.cos(yaw), sn = Math.sin(yaw);
     const canvas = document.createElement('canvas');
     canvas.width = 1024; canvas.height = 192;
@@ -380,14 +390,14 @@ export class Landmarks {
     const mat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6, metalness: 0.1, emissive: 0xffffff, emissiveMap: tex, emissiveIntensity: 0.35 });
     const board = new THREE.Mesh(new THREE.PlaneGeometry(11, 2.05), mat);
     const nx = sn, nz = c; // facing the track side (left of local +z)
-    board.position.set(pos[0] - nx * 0.2, 3.3, pos[2] - nz * 0.2);
+    board.position.set(pos[0] - nx * 0.2, 3.3 + baseY, pos[2] - nz * 0.2);
     board.rotation.y = Math.atan2(-nx, -nz);
     // two support posts
     const pg = new THREE.BoxGeometry(0.14, 3.3, 0.14);
     const pm = this.mats.metal;
     for (const dx of [-4.6, 4.6]) {
       const post = new THREE.Mesh(pg, pm);
-      post.position.set(pos[0] + dx * c, 2.6, pos[2] - dx * sn);
+      post.position.set(pos[0] + dx * c, 2.6 + baseY, pos[2] - dx * sn);
       post.castShadow = true;
       this.group.add(post);
     }
@@ -480,16 +490,17 @@ export class Landmarks {
     return best;
   }
 
-  /** Height of a stunt ramp at world (x,z), or 0 if not on a ramp. */
+  /** Height of the ground (real terrain + stunt ramp) at world (x,z). */
   rampHeightAt(x: number, z: number): number {
+    const base = this.terrainFn ? this.terrainFn(x, z) : 0;
     for (const r of this.ramps) {
       const c = Math.cos(r.yaw), sn = Math.sin(r.yaw);
       const rx = x - r.x, rz = z - r.z;
       // local x = rx*c - rz*sn ; local z = rx*sn + rz*c
       const lx = rx * c - rz * sn, lz = rx * sn + rz * c;
-      if (lx >= 0 && lx <= r.length && Math.abs(lz) <= r.width / 2) return (lx / r.length) * r.height;
+      if (lx >= 0 && lx <= r.length && Math.abs(lz) <= r.width / 2) return base + (lx / r.length) * r.height;
     }
-    return 0;
+    return base;
   }
 
   /** True when (x,z) is on the upper (launch) half of a ramp. */
@@ -508,7 +519,7 @@ export class Landmarks {
   }
 
   /** Build a GeoBuilder into (or replace) a named static mesh in the landmark group. */
-  private flushInto(name: string, gb: GeoBuilder, mat: THREE.Material = this.mats.concrete): void {
+  private flushInto(name: string, gb: GeoBuilder, mat: THREE.Material = this.mats.concrete, parent: THREE.Object3D = this.group): void {
     const geo = gb.build();
     gb.clear();
     const existing = this.group.getObjectByName(name) as THREE.Mesh | undefined;
@@ -521,7 +532,7 @@ export class Landmarks {
         existing.geometry.dispose();
         existing.geometry = geo;
       } else {
-        this.group.add(mesh);
+        parent.add(mesh);
       }
     }
   }

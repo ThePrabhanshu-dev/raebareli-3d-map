@@ -5,6 +5,7 @@
  */
 export class Input {
   private down = new Set<string>();
+  private remap: Record<string, string> = {};
   private pressed = new Set<string>();
   private released = new Set<string>();
   /** accumulated pointer drag (pixels) since last consumeDrag() */
@@ -21,20 +22,25 @@ export class Input {
   /** true after the first user gesture (needed for audio unlock) */
   anyGesture = false;
 
+  private translate(code: string): string {
+    return this.remap[code] ?? code;
+  }
   private onKeyDown = (e: KeyboardEvent) => {
+    const code = this.translate(e.code);
     if (e.repeat) {
       this.anyGesture = true;
-      if (PREVENT.has(e.code)) e.preventDefault();
+      if (PREVENT.has(code)) e.preventDefault();
       return;
     }
     this.anyGesture = true;
-    if (PREVENT.has(e.code)) e.preventDefault();
-    this.down.add(e.code);
-    this.pressed.add(e.code);
+    if (PREVENT.has(code)) e.preventDefault();
+    this.down.add(code);
+    this.pressed.add(code);
   };
   private onKeyUp = (e: KeyboardEvent) => {
-    this.down.delete(e.code);
-    this.released.add(e.code);
+    const code = this.translate(e.code);
+    this.down.delete(code);
+    this.released.add(code);
   };
   private onBlur = () => {
     this.down.clear();
@@ -83,6 +89,12 @@ export class Input {
     target.addEventListener('contextmenu', this.onContext);
   }
 
+  setRemap(map: Record<string, string>): void {
+    this.remap = { ...map };
+  }
+  getRemap(): Record<string, string> {
+    return { ...this.remap };
+  }
   isDown(code: string): boolean {
     return this.down.has(code);
   }

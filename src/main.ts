@@ -15,17 +15,17 @@ import { highwayLabel, type Manifest, type RoadGraphData } from './world/types';
 import { QualityScaler, type QualityMode } from './core/QualityScaler';
 import { Input } from './core/Input';
 import { AudioSys } from './core/AudioSys';
-import { NavGraph } from './systems/NavGraph';
+import type { NavGraph } from './systems/NavGraph';
 import { CameraRig, type CameraTarget } from './systems/CameraRig';
 import { GpsRoute } from './systems/Gps';
-import { Effects } from './systems/Effects';
-import { MissionSystem } from './systems/Missions';
+import type { Effects } from './systems/Effects';
+import type { MissionSystem } from './systems/Missions';
 import { PlayerController } from './entities/PlayerController';
 import { Vehicle, type VehicleInput, type VehicleWorld } from './entities/Vehicle';
 import { VEHICLE_SPECS, type VehicleType } from './entities/VehicleModels';
-import { TrafficAI } from './entities/TrafficAI';
-import { PedestrianAI } from './entities/PedestrianAI';
-import { PoliceAI } from './entities/PoliceAI';
+import type { TrafficAI } from './entities/TrafficAI';
+import type { PedestrianAI } from './entities/PedestrianAI';
+import type { PoliceAI } from './entities/PoliceAI';
 import { Hud, type SearchEntry } from './ui/Hud';
 import { Minimap } from './ui/Minimap';
 import { TouchControls } from './ui/TouchControls';
@@ -125,6 +125,11 @@ class Game {
     setTextureAnisotropy(this.mats, this.renderer.capabilities.getMaxAnisotropy());
 
     this.input = new Input(canvas);
+    try {
+      const raw = localStorage.getItem('up33_keymap');
+      if (raw) this.input.setRemap(JSON.parse(raw));
+    } catch { /* ignore */ }
+    this.hud.input = this.input;
     this.touch = new TouchControls(this.input);
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
 
@@ -134,6 +139,7 @@ class Game {
     this.hud.setLoading(0.28, 'Preparing landmarks (Rae Bareli Junction, chaurahas, ramps)…');
     this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
     this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
+    this.landmarks.setTerrainSampler((x, z) => this.mgr.terrainHeightAt(x, z));
     this.landmarks.addColliders(this.mgr.hash);
     this.world = { hash: this.mgr.hash, landmarks: this.landmarks, potholeAt: (x, z) => this.mgr.potholeAt(x, z) };
     const home = this.manifest.landmarks.home;
@@ -143,16 +149,24 @@ class Game {
     const station = this.manifest.landmarks.station;
     if (station) {
       this.hud.setLoading(0.32, 'Streaming chunks around Rae Bareli Junction…');
-      await this.mgr.preload(station.x, station.z, 9, (a, b) => this.hud.setLoading(0.32 + 0.1 * (a / b), `Streaming chunks around Rae Bareli Junction… ${a}/${b}`));
+      await this.mgr.preload(station.x, station.z, 4, (a, b) => this.hud.setLoading(0.32 + 0.1 * (a / b), `Streaming chunks around Rae Bareli Junction… ${a}/${b}`));
       this.landmarks.placeStationAndTrain(this.mgr);
     }
 
     const sp = this.manifest.spawn;
     this.hud.setLoading(0.44, 'Streaming real Raebareli chunks…');
-    await this.mgr.preload(sp.x, sp.z, 9, (a, b) => this.hud.setLoading(0.44 + 0.36 * (a / b), `Streaming real Raebareli chunks… ${a}/${b}`));
+    await this.mgr.preload(sp.x, sp.z, 4, (a, b) => this.hud.setLoading(0.44 + 0.36 * (a / b), `Streaming real Raebareli chunks… ${a}/${b}`));
 
     // ---- systems ----
     this.hud.setLoading(0.84, 'Building A* navigation & traffic…');
+    const [{ NavGraph }, { Effects }, { MissionSystem }, { TrafficAI }, { PedestrianAI }, { PoliceAI }] = await Promise.all([
+      import('./systems/NavGraph'),
+      import('./systems/Effects'),
+      import('./systems/Missions'),
+      import('./entities/TrafficAI'),
+      import('./entities/PedestrianAI'),
+      import('./entities/PoliceAI'),
+    ]);
     this.nav = new NavGraph(this.graphData);
     this.buildSearchIndex();
 
@@ -162,10 +176,14 @@ class Game {
     try {
       const raw = localStorage.getItem('up33_save');
       if (raw) {
-        const o = JSON.parse(raw);
-        if (typeof o.x === 'number' && typeof o.z === 'number') { sx = o.x; sz = o.z; syaw = (typeof o.yaw === 'number') ? o.yaw : syaw; }
+        const o = JSON.parse(raw) as { x?: unknown; z?: unknown; yaw?: unknown; t?: unknown };
+        const stale = typeof o.t === 'number' && Date.now() - o.t > 7 * 24 * 60 * 60 * 1000;
+        if (!stale && typeof o.x === 'number' && typeof o.z === 'number' && Number.isFinite(o.x) && Number.isFinite(o.z)) {
+          sx = o.x; sz = o.z;
+          if (typeof o.yaw === 'number' && Number.isFinite(o.yaw)) syaw = o.yaw;
+        }
       }
-    } catch { /* ignore */ }
+    } catch { /* ignore blocked or corrupt storage */ }
     this.player.teleport(sx, sz, syaw);
 
     this.spawnDrivables(sp.x, sp.z, sp.yaw);
@@ -435,6 +453,7 @@ class Game {
     if (!this.running) return;
     this.paused = p;
     if (p) {
+      this.saveGame(this.player.x, this.player.z, (this.driving ? this.driving.yaw : this.player.yaw));
       this.hud.openPause();
       this.audio.setHorn(false);
       this.touch.reset();
@@ -562,8 +581,8 @@ class Game {
 
   private saveGame(x: number, z: number, yaw: number): void {
     try {
-      localStorage.setItem('up33_save', JSON.stringify({ x, z, yaw, driving: !!this.driving, t: Date.now() }));
-    } catch { /* ignore */ }
+      localStorage.setItem('up33_save', JSON.stringify({ x, z, yaw, t: Date.now() }));
+    } catch { /* ignore blocked storage */ }
   }
 
   private unstuck(): void {
@@ -978,7 +997,7 @@ class Game {
     this.effects.update(dt);
     this.effects.updateRain(dt, px, pz);
     this.saveTimer += dt;
-    if (this.saveTimer > 8) { this.saveTimer = 0; this.saveGame(px, pz, (this.driving ? this.driving.yaw : this.player.yaw)); }
+    if (this.saveTimer > 15) { this.saveTimer = 0; this.saveGame(px, pz, (this.driving ? this.driving.yaw : this.player.yaw)); }
 
     // HUD timers
     this.hud.tick(dt);

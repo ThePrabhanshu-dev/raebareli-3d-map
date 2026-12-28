@@ -18,7 +18,10 @@ function $<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+import type { Input } from '../core/Input';
+
 export class Hud {
+  input: Input | null = null;
   private hud = $('hud');
   private streetName = $('street-name');
   private streetSub = $('street-sub');
@@ -130,6 +133,81 @@ export class Hud {
         document.querySelectorAll<HTMLButtonElement>('#steer-opts .q-btn').forEach((o) => o.classList.toggle('active', o === b));
         this.onSteerPick?.(b.dataset.s ?? 'normal');
       });
+    });
+
+    // Accessibility: colorblind palette toggle
+    const cbBtn = document.getElementById('btn-colorblind') as HTMLButtonElement | null;
+    const cbModes = ['Off', 'Deuteranopia', 'Protanopia', 'Tritanopia'];
+    let cbIndex = 0;
+    try { cbIndex = parseInt(localStorage.getItem('up33_colorblind') ?? '0', 10) || 0; } catch { /* ignore */ }
+    const applyCb = (): void => {
+      document.body.classList.remove('cb-deuteranopia', 'cb-protanopia', 'cb-tritanopia');
+      if (cbIndex === 1) document.body.classList.add('cb-deuteranopia');
+      if (cbIndex === 2) document.body.classList.add('cb-protanopia');
+      if (cbIndex === 3) document.body.classList.add('cb-tritanopia');
+      if (cbBtn) cbBtn.textContent = `Colorblind: ${cbModes[cbIndex]}`;
+      try { localStorage.setItem('up33_colorblind', String(cbIndex)); } catch { /* ignore */ }
+    };
+    applyCb();
+    cbBtn?.addEventListener('click', () => { cbIndex = (cbIndex + 1) % cbModes.length; applyCb(); });
+
+    // Key bindings: remap a physical key to a logical action code
+    const actionSelect = document.getElementById('keybind-action') as HTMLSelectElement | null;
+    const status = document.getElementById('keybind-status') as HTMLElement | null;
+    const captureBtn = document.getElementById('keybind-capture') as HTMLButtonElement | null;
+    const resetBtn = document.getElementById('keybind-reset') as HTMLButtonElement | null;
+    const actions = [
+      { label: 'Move forward', code: 'KeyW' },
+      { label: 'Move back', code: 'KeyS' },
+      { label: 'Move left', code: 'KeyA' },
+      { label: 'Move right', code: 'KeyD' },
+      { label: 'Jump / handbrake', code: 'Space' },
+      { label: 'Sprint / nitro', code: 'ShiftLeft' },
+      { label: 'Punch', code: 'KeyX' },
+      { label: 'Enter / exit vehicle', code: 'KeyF' },
+      { label: 'Camera', code: 'KeyV' },
+      { label: 'Time of day', code: 'KeyT' },
+      { label: 'Search / GPS', code: 'KeyG' },
+      { label: 'Flip vehicle', code: 'KeyR' },
+      { label: 'Horn', code: 'KeyH' },
+    ];
+    if (actionSelect) {
+      for (const a of actions) {
+        const opt = document.createElement('option');
+        opt.value = a.code;
+        opt.textContent = a.label;
+        actionSelect.appendChild(opt);
+      }
+    }
+    let capturing = false;
+    captureBtn?.addEventListener('click', () => {
+      if (capturing) return;
+      capturing = true;
+      if (status) status.textContent = 'Press a key now…';
+      const handler = (e: KeyboardEvent): void => {
+        e.preventDefault();
+        e.stopPropagation();
+        const physical = e.code;
+        const logical = actionSelect?.value ?? '';
+        if (logical && this.input) {
+          const remap = this.input.getRemap();
+          for (const k of Object.keys(remap)) if (remap[k] === logical) delete remap[k];
+          remap[physical] = logical;
+          this.input.setRemap(remap);
+          try { localStorage.setItem('up33_keymap', JSON.stringify(remap)); } catch { /* ignore */ }
+        }
+        if (status) status.textContent = logical ? `Bound ${physical} to ${logical}` : 'No action selected.';
+        capturing = false;
+        window.removeEventListener('keydown', handler, true);
+      };
+      window.addEventListener('keydown', handler, true);
+    });
+    resetBtn?.addEventListener('click', () => {
+      if (this.input) {
+        this.input.setRemap({});
+        try { localStorage.removeItem('up33_keymap'); } catch { /* ignore */ }
+      }
+      if (status) status.textContent = 'Key bindings reset.';
     });
   }
 
