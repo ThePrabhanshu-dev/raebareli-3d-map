@@ -10,6 +10,7 @@ import * as THREE from 'three';
 const MAX_MARKS = 700;
 const MAX_PARTICLES = 260;
 const MAX_SPARKS = 96;
+const MAX_RAIN = 900;
 
 export class Effects {
   private markPos: Float32Array;
@@ -31,6 +32,13 @@ export class Effects {
   private sGeo: THREE.BufferGeometry;
   private sIdx = 0;
   private sMat: THREE.PointsMaterial;
+
+  private rainPos: Float32Array;
+  private rainVel: Float32Array;
+  private rainGeo: THREE.BufferGeometry;
+  private rainMat: THREE.PointsMaterial;
+  private rainMesh: THREE.Points;
+  private rainOn = false;
 
   constructor(scene: THREE.Scene) {
     // ---- skid marks ----
@@ -84,6 +92,27 @@ export class Effects {
     sparks.renderOrder = 5;
     sparks.name = 'sparks';
     scene.add(sparks);
+
+    // ---- rain ----
+    this.rainPos = new Float32Array(MAX_RAIN * 3);
+    this.rainVel = new Float32Array(MAX_RAIN * 3);
+    for (let i = 0; i < MAX_RAIN; i++) {
+      this.rainPos[i * 3] = (Math.random() - 0.5) * 80;
+      this.rainPos[i * 3 + 1] = Math.random() * 40;
+      this.rainPos[i * 3 + 2] = (Math.random() - 0.5) * 80;
+      this.rainVel[i * 3 + 1] = -(18 + Math.random() * 10);
+    }
+    this.rainGeo = new THREE.BufferGeometry();
+    const rAttr = new THREE.BufferAttribute(this.rainPos, 3);
+    rAttr.setUsage(THREE.DynamicDrawUsage);
+    this.rainGeo.setAttribute('position', rAttr);
+    this.rainMat = new THREE.PointsMaterial({ color: 0xbfd6ee, size: 0.12, sizeAttenuation: true, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false });
+    this.rainMesh = new THREE.Points(this.rainGeo, this.rainMat);
+    this.rainMesh.frustumCulled = false;
+    this.rainMesh.renderOrder = 3;
+    this.rainMesh.name = 'rain';
+    this.rainMesh.visible = false;
+    scene.add(this.rainMesh);
   }
 
   /** Number of sparks currently alive (debug / tests). */
@@ -190,6 +219,26 @@ export class Effects {
     this.tmpColor.setRGB(night ? 0.25 : 0.85, night ? 0.25 : 0.84, night ? 0.27 : 0.8);
     (this.pMat.color as THREE.Color).copy(this.tmpColor);
   }
+  setRain(on: boolean): void {
+    if (this.rainOn === on) return;
+    this.rainOn = on;
+    this.rainMesh.visible = on;
+  }
+
+  updateRain(dt: number, px: number, pz: number): void {
+    if (!this.rainOn) return;
+    const pos = this.rainPos;
+    for (let i = 0; i < MAX_RAIN; i++) {
+      pos[i * 3 + 1] += this.rainVel[i * 3 + 1] * dt;
+      if (pos[i * 3 + 1] < 0) {
+        pos[i * 3] = px + (Math.random() - 0.5) * 90;
+        pos[i * 3 + 1] = 25 + Math.random() * 20;
+        pos[i * 3 + 2] = pz + (Math.random() - 0.5) * 90;
+      }
+    }
+    this.rainGeo.attributes.position.needsUpdate = true;
+  }
+
 }
 
 /** Soft round smoke puff (radial alpha falloff) used as the PointsMaterial sprite. */
@@ -206,4 +255,5 @@ function softPuffTexture(): THREE.CanvasTexture {
     g.fillRect(0, 0, 64, 64);
   }
   return new THREE.CanvasTexture(c);
+
 }

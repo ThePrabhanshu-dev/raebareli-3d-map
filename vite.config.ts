@@ -8,6 +8,15 @@ export default defineConfig({
     target: 'es2020',
     chunkSizeWarningLimit: 1800,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'three', test: /node_modules\/three\// },
+          ],
+        },
+      },
+    },
   },
   server: { host: '127.0.0.1', port: 5173 },
   preview: { host: '127.0.0.1', port: 4173 },

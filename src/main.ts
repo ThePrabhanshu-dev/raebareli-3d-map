@@ -76,6 +76,8 @@ class Game {
   // state
   private running = false;
   private paused = false;
+  private raining = false;
+  private saveTimer = 0;
   private debugOn = false;
   private cash = 500;
   private steerScale = 1;
@@ -156,9 +158,18 @@ class Game {
 
     this.player = new PlayerController(this.scene);
     this.player.onLand = (impact) => { if (impact > 6) this.audio.play('land'); };
-    this.player.teleport(sp.x, sp.z, sp.yaw);
+    let sx = sp.x, sz = sp.z, syaw = sp.yaw;
+    try {
+      const raw = localStorage.getItem('up33_save');
+      if (raw) {
+        const o = JSON.parse(raw);
+        if (typeof o.x === 'number' && typeof o.z === 'number') { sx = o.x; sz = o.z; syaw = (typeof o.yaw === 'number') ? o.yaw : syaw; }
+      }
+    } catch { /* ignore */ }
+    this.player.teleport(sx, sz, syaw);
 
     this.spawnDrivables(sp.x, sp.z, sp.yaw);
+    window.addEventListener('beforeunload', () => this.saveGame(this.player.x, this.player.z, this.player.yaw));
 
     this.traffic = new TrafficAI(this.scene, this.nav, 10);
     this.peds = new PedestrianAI(this.scene, 16);
@@ -549,6 +560,12 @@ class Game {
     if (this.gpsTarget) this.recomputeGps();
   }
 
+  private saveGame(x: number, z: number, yaw: number): void {
+    try {
+      localStorage.setItem('up33_save', JSON.stringify({ x, z, yaw, driving: !!this.driving, t: Date.now() }));
+    } catch { /* ignore */ }
+  }
+
   private unstuck(): void {
     if (this.driving) {
       this.driving.resetUpright(this.world);
@@ -894,6 +911,7 @@ class Game {
     }
     if (inp.wasPressed('KeyF') || inp.wasPressed('KeyE')) this.toggleVehicle();
     if (inp.wasPressed('KeyR')) this.unstuck();
+    if (inp.wasPressed('KeyY')) { this.raining = !this.raining; this.effects.setRain(this.raining); this.hud.toast(this.raining ? 'Rain on' : 'Rain off', 1200); }
   }
 
   private updateFrame(dt: number, now: number): void {
@@ -955,9 +973,12 @@ class Game {
 
     // sky, fog, shadows, water
     const cam = this.rig.camera.position;
-    this.dayNight.update(dt, cam.x, cam.y, cam.z, px, pz, this.quality.settings.fogDensity);
+    this.dayNight.update(dt, cam.x, cam.y, cam.z, px, pz, this.quality.settings.fogDensity * (this.raining ? 1.5 : 1));
     this.gps.update(dt);
     this.effects.update(dt);
+    this.effects.updateRain(dt, px, pz);
+    this.saveTimer += dt;
+    if (this.saveTimer > 8) { this.saveTimer = 0; this.saveGame(px, pz, (this.driving ? this.driving.yaw : this.player.yaw)); }
 
     // HUD timers
     this.hud.tick(dt);
