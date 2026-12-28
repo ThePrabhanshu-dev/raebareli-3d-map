@@ -1,0 +1,333 @@
+/**
+ * RoadBuilder.ts
+ * Turns real OSM road pieces of one chunk into merged ribbon geometry:
+ *   - asphalt ribbon (markings come from the canvas texture)
+ *   - raised sidewalks + curbs on both sides of city streets
+ *   - elevated bridge decks with piers and railings (roads are already baked with elevation)
+ *   - circular junction pads at 3+ way intersections
+ *   - footpaths / pedestrian streets as concrete ribbons
+ * Also returns RoadSegments (for TrafficAI / PedestrianAI / street names) and
+ * street-light spots for the global instanced light field.
+ */
+import type { ChunkData, RoadPiece } from './types';
+import { GeoBuilder, flatToVec, seededRandom, type Vec3 } from './GeomUtil';
+
+export const SIDEWALK_ROADS = new Set([
+  'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street',
+  'primary_link', 'secondary_link', 'tertiary_link', 'trunk_link',
+]);
+export const FOOT_ROADS = new Set(['footway', 'pedestrian', 'path', 'steps', 'cycleway', 'bridleway']);
+const MOTOR = new Set([
+  'motorway', 'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential',
+  'living_street', 'service', 'motorway_link', 'trunk_link', 'primary_link', 'secondary_link',
+  'tertiary_link', 'road', 'track',
+]);
+
+export interface LightSpot {
+  x: number;
+  z: number;
+  y: number;
+  yaw: number;
+}
+
+export interface RoadSegment {
+  x1: number;
+  z1: number;
+  x2: number;
+  z2: number;
+  w: number;
+  h: string;
+  n: string;
+  nh: string;
+  b: number;
+}
+
+export interface RoadBuildResult {
+  segments: RoadSegment[];
+  lights: LightSpot[];
+}
+
+/** Lateral normal (right-hand side of travel direction) per vertex. */
+function computeNormals(pts: Vec3[]): Float32Array {
+  const n = pts.length;
+  const out = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const a = pts[i > 0 ? i - 1 : 0];
+    const b = pts[i < n - 1 ? i + 1 : n - 1];
+    let tx = b.x - a.x, tz = b.z - a.z;
+    const l = Math.hypot(tx, tz) || 1;
+    tx /= l; tz /= l;
+    out[i * 2] = -tz; // nx
+    out[i * 2 + 1] = tx; // nz
+  }
+  return out;
+}
+
+function cumulative(pts: Vec3[]): number[] {
+  const d = [0];
+  for (let i = 1; i < pts.length; i++) {
+    d.push(d[i - 1] + Math.hypot(pts[i].x - pts[i - 1].x, pts[i].z - pts[i - 1].z));
+  }
+  return d;
+}
+
+type UvMode = 'road' | 'metric' | 'rail';
+
+/**
+ * Add an up-facing ribbon covering lateral offsets [lat0, lat1] (relative to the
+ * centre line, + = right of travel) at y + yOff.
+ */
+function addRibbon(
+  gb: GeoBuilder, pts: Vec3[], nrm: Float32Array, cum: number[],
+  lat0: number, lat1: number, yOff: number, color: readonly [number, number, number], uvMode: UvMode, tile = 0.45,
+): void {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const na = nrm[i * 2], naz = nrm[i * 2 + 1];
+    const nb = nrm[i * 2 + 2], nbz = nrm[(i + 1) * 2 + 1];
+    const aL: number[] = [a.x + na * lat0, a.y + yOff, a.z + naz * lat0];
+    const aR: number[] = [a.x + na * lat1, a.y + yOff, a.z + naz * lat1];
+    const bL: number[] = [b.x + nb * lat0, b.y + yOff, b.z + nbz * lat0];
+    const bR: number[] = [b.x + nb * lat1, b.y + yOff, b.z + nbz * lat1];
+    let uvaL: number[], uvaR: number[], uvbL: number[], uvbR: number[];
+    if (uvMode === 'road') {
+      uvaL = [0, cum[i] / 8]; uvaR = [1, cum[i] / 8];
+      uvbL = [0, cum[i + 1] / 8]; uvbR = [1, cum[i + 1] / 8];
+    } else if (uvMode === 'rail') {
+      uvaL = [0, cum[i] / 6]; uvaR = [1, cum[i] / 6];
+      uvbL = [0, cum[i + 1] / 6]; uvbR = [1, cum[i + 1] / 6];
+    } else {
+      uvaL = [lat0 * tile, cum[i] * tile]; uvaR = [lat1 * tile, cum[i] * tile];
+      uvbL = [lat0 * tile, cum[i + 1] * tile]; uvbR = [lat1 * tile, cum[i + 1] * tile];
+    }
+    // up-facing winding: (aL, aR, bR, bL)
+    gb.addQuad(aL, aR, bR, bL, uvaL, uvaR, uvbR, uvbL, color[0], color[1], color[2]);
+  }
+}
+
+/** Vertical / sloped strip between two lateral offsets with different y offsets (curbs, railings glue). */
+function addVerticalStrip(
+  gb: GeoBuilder, pts: Vec3[], nrm: Float32Array, cum: number[],
+  latA: number, latB: number, yA: number, yB: number, color: readonly [number, number, number], tile = 0.45, flip = false,
+): void {
+  for (let i = 0; i < pts.length - 1; i++) {
+    const a = pts[i], b = pts[i + 1];
+    const na = nrm[i * 2], naz = nrm[i * 2 + 1];
+    const nb = nrm[i * 2 + 2], nbz = nrm[(i + 1) * 2 + 1];
+    const aA: number[] = [a.x + na * latA, a.y + yA, a.z + naz * latA];
+    const aB: number[] = [a.x + na * latB, a.y + yB, a.z + naz * latB];
+    const bA: number[] = [b.x + nb * latA, b.y + yA, b.z + nbz * latA];
+    const bB: number[] = [b.x + nb * latB, b.y + yB, b.z + nbz * latB];
+    const uA = [latA * tile, cum[i] * tile], uB = [latB * tile, cum[i] * tile];
+    const vA = [latA * tile, cum[i + 1] * tile], vB = [latB * tile, cum[i + 1] * tile];
+    if (flip) gb.addQuad(aA, bA, bB, aB, uA, vA, vB, uB, color[0], color[1], color[2]);
+    else gb.addQuad(aA, aB, bB, bA, uA, uB, vB, vA, color[0], color[1], color[2]);
+  }
+}
+
+const DISC_SEGS = 18;
+/** Circular asphalt pad for junctions; UVs stay in the unpainted band of the road texture. */
+function addJunctionPad(road: GeoBuilder, x: number, z: number, y: number, radius: number): void {
+  const c: [number, number] = [0.28, 0.5]; // centre of the paint-free band (u 0.07..0.49)
+  for (let i = 0; i < DISC_SEGS; i++) {
+    const a0 = (i / DISC_SEGS) * Math.PI * 2;
+    const a1 = ((i + 1) / DISC_SEGS) * Math.PI * 2;
+    const x0 = x + Math.cos(a0) * radius, z0 = z + Math.sin(a0) * radius;
+    const x1 = x + Math.cos(a1) * radius, z1 = z + Math.sin(a1) * radius;
+    const uv = (px: number, pz: number): [number, number] => [c[0] + ((px - x) / radius) * 0.2, c[1] + ((pz - z) / radius) * 0.42];
+    // up-facing triangle (centre, rim1, rim0) – verify winding: (rim1-centre)x(rim0-centre) should be +y
+    road.addTri([x, y, z], [x0, y, z0], [x1, y, z1], uv(x, z), uv(x0, z0), uv(x1, z1), 1, 1, 1);
+  }
+}
+
+function boxYaw(dx: number, dz: number): number {
+  return Math.atan2(-dz, dx);
+}
+
+export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: GeoBuilder): RoadBuildResult {
+  const segments: RoadSegment[] = [];
+  const lights: LightSpot[] = [];
+  const vertexInfo = new Map<string, { ends: number; passes: number; w: number }>();
+
+  for (const piece of chunk.roads) {
+    const isMotor = MOTOR.has(piece.h);
+    const isFoot = FOOT_ROADS.has(piece.h);
+    if (!isMotor && !isFoot) continue;
+    const pts = flatToVec(piece.p, piece.e);
+    if (pts.length < 2) continue;
+    const nrm = computeNormals(pts);
+    const cum = cumulative(pts);
+    const total = cum[cum.length - 1];
+    const hw = piece.w / 2;
+
+    if (isMotor) {
+      addRibbon(road, pts, nrm, cum, -hw, hw, 0.05, [1, 1, 1], 'road');
+      // sidewalks + curbs
+      if (SIDEWALK_ROADS.has(piece.h) && piece.w >= 4.5) {
+        const sw = 1.9;
+        const cTop: [number, number, number] = [0.88, 0.86, 0.82];
+        const cCurb: [number, number, number] = [0.62, 0.6, 0.56];
+        addRibbon(concrete, pts, nrm, cum, hw - 0.01, hw + sw, 0.16, cTop, 'metric', 0.4);
+        addRibbon(concrete, pts, nrm, cum, -hw - sw, -hw + 0.01, 0.16, cTop, 'metric', 0.4);
+        // curb faces (facing the road)
+        addVerticalStrip(concrete, pts, nrm, cum, hw, hw, 0.05, 0.16, cCurb, 0.4, false);
+        addVerticalStrip(concrete, pts, nrm, cum, -hw, -hw, 0.05, 0.16, cCurb, 0.4, true);
+      }
+    } else {
+      // footpaths / pedestrian lanes / tracks in concrete / dirt colours
+      const col: [number, number, number] = piece.h === 'track' ? [0.62, 0.54, 0.42] : [0.86, 0.84, 0.8];
+      addRibbon(concrete, pts, nrm, cum, -hw, hw, 0.1, col, 'metric', 0.4);
+    }
+
+    // segments for AI / street naming
+    const segStep = Math.max(1, Math.floor((pts.length - 1) / 3));
+    for (let i = 0; i < pts.length - 1; i += segStep) {
+      const j = Math.min(pts.length - 1, i + segStep);
+      if (cum[j] - cum[i] < 0.5) continue;
+      segments.push({
+        x1: pts[i].x, z1: pts[i].z, x2: pts[j].x, z2: pts[j].z,
+        w: piece.w, h: piece.h, n: piece.n, nh: piece.nh ?? '', b: piece.b,
+      });
+    }
+
+    // junction vertices
+    if (isMotor && !piece.b) {
+      for (let i = 0; i < pts.length; i++) {
+        const isEnd = i === 0 || i === pts.length - 1;
+        if (!isEnd && pts[i].y > 0.05) continue;
+        const k = `${Math.round(pts[i].x * 4)}|${Math.round(pts[i].z * 4)}`;
+        let info = vertexInfo.get(k);
+        if (!info) {
+          info = { ends: 0, passes: 0, w: piece.w };
+          vertexInfo.set(k, info);
+        }
+        if (isEnd) info.ends++;
+        else info.passes++;
+        if (piece.w > info.w) info.w = piece.w;
+      }
+    }
+
+    // bridges: piers + railings
+    if (piece.b) {
+      // piers every ~22 m where the deck is high enough
+      let nextPier = 12;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (p.y >= 1.4 && cum[i] >= nextPier) {
+          nextPier = cum[i] + 22;
+          const nx = nrm[i * 2], nz = nrm[i * 2 + 1];
+          const col: [number, number, number] = [0.7, 0.68, 0.64];
+          for (const side of [-0.28, 0.28]) {
+            const px = p.x + nx * hw * 2 * side, pz = p.z + nz * hw * 2 * side;
+            concrete.addBox(px, pz, 0, p.y - 0.55, 0.55, 0.55, col[0], col[1], col[2]);
+          }
+          // pier cap beam
+          const yaw = boxYaw(-nz, nx); // along normal
+          concrete.addBox(p.x, p.z, p.y - 0.75, p.y - 0.3, 0.6, hw * 0.85, col[0] * 0.92, col[1] * 0.92, col[2] * 0.92, yaw);
+        }
+      }
+      // railings / parapets
+      for (let i = 0; i < pts.length - 1; i++) {
+        const a = pts[i], b = pts[i + 1];
+        const ym = (a.y + b.y) / 2;
+        if (ym < 0.6) continue;
+        const dx = b.x - a.x, dz = b.z - a.z;
+        const L = Math.hypot(dx, dz);
+        if (L < 0.2) continue;
+        const yaw = boxYaw(dx, dz);
+        const mx = (a.x + b.x) / 2, mz = (a.z + b.z) / 2;
+        const nx = nrm[i * 2], nz = nrm[i * 2 + 1];
+        for (const side of [-1, 1]) {
+          const lat = side * (hw + 0.22);
+          const col: [number, number, number] = side > 0 ? [0.82, 0.8, 0.76] : [0.78, 0.76, 0.72];
+          concrete.addBox(mx + nx * lat, mz + nz * lat, ym + 0.05, ym + 1.0, L / 2 + 0.05, 0.16, col[0], col[1], col[2], yaw);
+        }
+      }
+    }
+
+    // street lights along lit roads
+    const lit = isMotor && SIDEWALK_ROADS.has(piece.h) && piece.w >= 5;
+    if (lit && total > 8) {
+      const spacing = 44;
+      let next = 14;
+      let side = 1;
+      for (let i = 0; i < pts.length - 1; i++) {
+        while (next < cum[i + 1] && total - next > 6) {
+          const t = (next - cum[i]) / Math.max(0.001, cum[i + 1] - cum[i]);
+          const px = pts[i].x + (pts[i + 1].x - pts[i].x) * t;
+          const pz = pts[i].z + (pts[i + 1].z - pts[i].z) * t;
+          const py = pts[i].y + (pts[i + 1].y - pts[i].y) * t;
+          const nx = nrm[i * 2], nz = nrm[i * 2 + 1];
+          const lat = side * (hw + 0.75);
+          // arm points back toward the road centre
+          const yaw = boxYaw(-nx * side, -nz * side);
+          lights.push({ x: px + nx * lat, z: pz + nz * lat, y: py, yaw });
+          side = -side;
+          next += spacing;
+        }
+      }
+    }
+  }
+
+  // junction pads
+  for (const [k, info] of vertexInfo) {
+    if (!(info.ends >= 3 || (info.ends >= 1 && info.passes >= 1))) continue;
+    const [kx, kz] = k.split('|');
+    const x = parseInt(kx, 10) / 4, z = parseInt(kz, 10) / 4;
+    const radius = Math.min(14, Math.max(3.4, info.w * 0.78));
+    addJunctionPad(road, x, z, 0.062, radius);
+  }
+
+  return { segments, lights };
+}
+
+/**
+ * Recursive road-strip splitter kept small: returns a boundary-aware polyline
+ * clipped to a rectangle. (Not used by the chunk pipeline today; chunk baking
+ * already cuts every way at chunk borders.)
+ */
+export function roadPieceY(piece: RoadPiece, index: number): number {
+  return piece.e ? piece.e[index] : 0;
+}
+
+/** Standalone ribbon helper (rails, water ribbons) sharing the same UV rules. */
+export function addStrip(
+  gb: GeoBuilder, pts: Vec3[], lat0: number, lat1: number, yOff: number,
+  color: readonly [number, number, number], uvMode: UvMode, tile = 0.45,
+): void {
+  const nrm = computeNormals(pts);
+  const cum = cumulative(pts);
+  addRibbon(gb, pts, nrm, cum, lat0, lat1, yOff, color, uvMode, tile);
+}
+
+/** Deterministic roadside trees for a chunk (seeded from the chunk coordinates). */
+export function roadsideTreeSpots(segments: RoadSegment[], cx: number, cz: number): { x: number; z: number; h: number; kind: number }[] {
+  const rnd = seededRandom(cx * 73856093 ^ cz * 19349663);
+  const out: { x: number; z: number; h: number; kind: number }[] = [];
+  for (const s of segments) {
+    if (s.b) continue;
+    const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
+    const L = Math.hypot(dx, dz);
+    if (L < 14) continue;
+    const major = s.h === 'trunk' || s.h === 'primary' || s.h === 'secondary' || s.h === 'tertiary';
+    const residential = s.h === 'residential' || s.h === 'unclassified';
+    if (!major && !residential) continue;
+    if (!major && rnd() > 0.3) continue;
+    if (s.w > 16) continue;
+    const nx = -dz / L, nz = dx / L;
+    const rooms = Math.floor(L / 34);
+    for (let k = 0; k < rooms; k++) {
+      if (rnd() > (major ? 0.55 : 0.35)) continue;
+      const t = (k + 0.25 + rnd() * 0.5) / rooms;
+      const side = rnd() < 0.5 ? -1 : 1;
+      const lat = side * (s.w / 2 + (major ? 3.4 : 2.6) + rnd() * 0.8);
+      out.push({
+        x: s.x1 + dx * t + nx * lat,
+        z: s.z1 + dz * t + nz * lat,
+        h: 4.6 + rnd() * 3.4,
+        kind: Math.floor(rnd() * 3), // 0 neem, 1 ashoka, 2 mango
+      });
+    }
+  }
+  return out.slice(0, 26);
+}

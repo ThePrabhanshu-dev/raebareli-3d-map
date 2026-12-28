@@ -1,0 +1,25 @@
+{
+  "name": "raebareli-3d-map",
+  "private": true,
+  "version": "1.0.0",
+  "description": "UP-33: Raebareli 1:1 - a GTA-style 3D open-world browser game built on real OpenStreetMap data of Raebareli, Uttar Pradesh.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "fetch:osm": "node scripts/fetch_osm.mjs",
+    "bake": "node scripts/bake_chunks.mjs",
+    "data": "npm run fetch:osm && npm run bake"
+  },
+  "dependencies": {
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6"
+  }
+}

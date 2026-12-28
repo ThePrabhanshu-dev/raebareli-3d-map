@@ -1,0 +1,1007 @@
+/**
+ * UP-33: Raebareli 1:1 — main game orchestrator.
+ * Boots the renderer, loads the baked real-map files, preloads chunks around
+ * the railway station and the Civil Lines spawn, creates every entity system
+ * and runs the fixed 1/60 s simulation loop + render loop.
+ */
+import './style.css';
+import * as THREE from 'three';
+import { createMaterials, setTextureAnisotropy, type Materials } from './world/Textures';
+import { ChunkManager } from './world/ChunkManager';
+import { DayNightCycle } from './world/DayNightCycle';
+import { Landmarks } from './world/Landmarks';
+import { formatLatLon } from './world/Projection';
+import { highwayLabel, type Manifest, type RoadGraphData } from './world/types';
+import { QualityScaler, type QualityMode } from './core/QualityScaler';
+import { Input } from './core/Input';
+import { AudioSys } from './core/AudioSys';
+import { NavGraph } from './systems/NavGraph';
+import { CameraRig, type CameraTarget } from './systems/CameraRig';
+import { GpsRoute } from './systems/Gps';
+import { Effects } from './systems/Effects';
+import { MissionSystem } from './systems/Missions';
+import { PlayerController } from './entities/PlayerController';
+import { Vehicle, type VehicleInput, type VehicleWorld } from './entities/Vehicle';
+import { VEHICLE_SPECS, type VehicleType } from './entities/VehicleModels';
+import { TrafficAI } from './entities/TrafficAI';
+import { PedestrianAI } from './entities/PedestrianAI';
+import { PoliceAI } from './entities/PoliceAI';
+import { Hud, type SearchEntry } from './ui/Hud';
+import { Minimap } from './ui/Minimap';
+import { TouchControls } from './ui/TouchControls';
+
+const STEP = 1 / 60; // fixed physics step
+const BASE = import.meta.env.BASE_URL || './';
+
+async function fetchJson<T>(url: string): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${url} → HTTP ${res.status}`);
+  return (await res.json()) as T;
+}
+
+class Game {
+  // core
+  private renderer!: THREE.WebGLRenderer;
+  private scene = new THREE.Scene();
+  private rig!: CameraRig;
+  private mats!: Materials;
+  private input!: Input;
+  private audio = new AudioSys();
+  private quality = new QualityScaler();
+  private hud!: Hud;
+  private minimap!: Minimap;
+  private touch!: TouchControls;
+
+  // world
+  private manifest!: Manifest;
+  private graphData!: RoadGraphData;
+  private mgr!: ChunkManager;
+  private dayNight!: DayNightCycle;
+  private landmarks!: Landmarks;
+  private nav!: NavGraph;
+
+  // entities & systems
+  private player!: PlayerController;
+  private drivables: Vehicle[] = [];
+  private driving: Vehicle | null = null;
+  private traffic!: TrafficAI;
+  private peds!: PedestrianAI;
+  private police!: PoliceAI;
+  private missions!: MissionSystem;
+  private gps!: GpsRoute;
+  private effects!: Effects;
+  private headSpot!: THREE.SpotLight;
+  private world!: VehicleWorld;
+
+  // state
+  private running = false;
+  private paused = false;
+  private debugOn = false;
+  private cash = 500;
+  private heat = 0;
+  private stars = 0;
+  private sinceCrime = 0;
+  private crashCooldown = 0;
+  private hornCooldown = 0;
+  private skidPrevValid = false;
+  private skidLX = 0; private skidLZ = 0; private skidRX = 0; private skidRZ = 0;
+  private smokeT = 0;
+  private streetT = 0;
+  private lastArea = '';
+  private searchEntries: SearchEntry[] = [];
+  private gpsTarget: { x: number; z: number; label: string } | null = null;
+  private gpsLastNode = -1;
+  private gpsT = 0;
+  private timeIcons = ['🌫', '☀', '🌇', '🌙'];
+  private last = 0;
+  private acc = 0;
+  private simTime = 0;
+  private resizeW = 0;
+  private resizeH = 0;
+
+  // ---------------------------------------------------------------------
+  async boot(): Promise<void> {
+    this.hud = new Hud();
+    this.hud.setLoading(0.02, 'Loading real-map manifest…');
+    this.manifest = await fetchJson<Manifest>(`${BASE}world/manifest.json`);
+    this.hud.setLoading(0.07, 'Loading road graph for A* GPS & AI traffic…');
+    this.graphData = await fetchJson<RoadGraphData>(`${BASE}world/road_graph.json`);
+    this.hud.setLoading(0.14, 'Starting WebGL2 renderer…');
+
+    const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance', stencil: false });
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
+
+    this.hud.setLoading(0.2, 'Baking procedural PBR textures…');
+    this.mats = createMaterials();
+    setTextureAnisotropy(this.mats, this.renderer.capabilities.getMaxAnisotropy());
+
+    this.input = new Input(canvas);
+    this.touch = new TouchControls(this.input);
+    this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
+
+    this.dayNight = new DayNightCycle(this.scene, this.renderer, this.mats);
+    this.dayNight.setPreset(2); // Warm Golden Hour by default
+
+    this.hud.setLoading(0.28, 'Preparing landmarks (Rae Bareli Junction, chaurahas, ramps)…');
+    this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
+    this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
+    this.world = { hash: this.mgr.hash, landmarks: this.landmarks };
+
+    // preload around the railway station first so the parked train finds the real track
+    const station = this.manifest.landmarks.station;
+    if (station) {
+      this.hud.setLoading(0.32, 'Streaming chunks around Rae Bareli Junction…');
+      await this.mgr.preload(station.x, station.z, 9, (a, b) => this.hud.setLoading(0.32 + 0.1 * (a / b), `Streaming chunks around Rae Bareli Junction… ${a}/${b}`));
+      this.landmarks.placeStationAndTrain(this.mgr);
+    }
+
+    const sp = this.manifest.spawn;
+    this.hud.setLoading(0.44, 'Streaming real Raebareli chunks…');
+    await this.mgr.preload(sp.x, sp.z, 9, (a, b) => this.hud.setLoading(0.44 + 0.36 * (a / b), `Streaming real Raebareli chunks… ${a}/${b}`));
+
+    // ---- systems ----
+    this.hud.setLoading(0.84, 'Building A* navigation & traffic…');
+    this.nav = new NavGraph(this.graphData);
+    this.buildSearchIndex();
+
+    this.player = new PlayerController(this.scene);
+    this.player.onLand = (impact) => { if (impact > 6) this.audio.play('land'); };
+    this.player.teleport(sp.x, sp.z, sp.yaw);
+
+    this.spawnDrivables(sp.x, sp.z, sp.yaw);
+
+    this.traffic = new TrafficAI(this.scene, this.nav, 10);
+    this.peds = new PedestrianAI(this.scene, 16);
+    this.police = new PoliceAI(this.scene, this.nav, 4);
+    this.police.syncWanted(0, sp.x, sp.z);
+    this.peds.onPedHit = () => {
+      this.addHeat(1.25);
+      this.audio.play('crash');
+      this.hud.toast('You hit a pedestrian! Wanted level rising…');
+    };
+
+    this.effects = new Effects(this.scene);
+    this.gps = new GpsRoute(this.scene);
+
+    this.missions = new MissionSystem(this.scene, this.manifest);
+    this.missions.onRoute = (x, z) => this.setGpsTarget(x, z, this.missions.currentObjective?.label ?? 'Mission objective');
+    this.missions.onObjective = (label) => {
+      this.hud.toast(`OBJECTIVE · ${label}`, 3200);
+      this.audio.play('pickup');
+    };
+    this.missions.onSuccess = (reward, title, replay) => {
+      this.cash += reward;
+      this.hud.setCash(this.cash, true);
+      this.audio.play('mission');
+      this.hud.banner('MISSION PASSED', `${title} · +₹${reward.toLocaleString('en-IN')}${replay > 0 ? ` (replay ×${(1 + replay * 0.25).toFixed(2)})` : ''}`, 3200);
+      this.gps.clear();
+      this.gpsTarget = null;
+    };
+    this.missions.onFail = (title) => {
+      this.hud.banner('MISSION FAILED', `${title} — time ran out. Restarting…`, 3200);
+      this.audio.play('wanted');
+      this.gps.clear();
+      this.gpsTarget = null;
+    };
+
+    // player's headlights (one spotlight, only at night while driving)
+    this.headSpot = new THREE.SpotLight(0xfff0c8, 0, 72, 0.56, 0.6, 1.4);
+    this.headSpot.castShadow = false;
+    this.scene.add(this.headSpot);
+    this.scene.add(this.headSpot.target);
+
+    // ---- UI wiring ----
+    this.hud.onPlay(() => this.startGame());
+    this.hud.onSearchPick = (e) => this.onSearchPick(e);
+    this.hud.onSearchClose = () => { /* nothing else to do */ };
+    this.hud.onResume = () => this.setPaused(false);
+    this.hud.onQuality = (mode) => {
+      this.quality.setMode(mode as QualityMode);
+      this.applyQuality();
+    };
+    this.hud.onTimeCycle = () => this.cycleTime();
+    this.hud.onMute = () => {
+      this.audio.setMuted(!this.audio.muted);
+      this.hud.setMuteLabel(this.audio.muted);
+    };
+    this.hud.onSkipMission = () => { this.missions.next(); };
+    this.hud.onRestartMission = () => { this.missions.startCurrent(); };
+
+    window.addEventListener('resize', () => this.onResize());
+
+    this.onResize();
+    this.applyQuality();
+    this.hud.setCash(this.cash);
+    this.hud.setWanted(0);
+    this.applyTimeUI();
+
+    // ---- ready ----
+    this.hud.setLoading(1, 'World ready.');
+    this.hud.setReady();
+    this.hud.showTouch(this.touch.isTouchDevice);
+
+    // initial camera placement behind the player
+    this.rig.snap();
+    this.last = performance.now();
+    requestAnimationFrame((t) => this.frame(t));
+    this.hud.setLoading(1, 'Press PLAY to enter Raebareli. Map data © OpenStreetMap contributors.');
+  }
+
+  // ---------------------------------------------------------------------
+  // Setup helpers
+  // ---------------------------------------------------------------------
+  private spawnDrivables(x: number, z: number, yaw: number): void {
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const rx = Math.cos(yaw), rz = -Math.sin(yaw);
+    const defs: { type: VehicleType; lat: number; along: number; flip: boolean; variant: number }[] = [
+      { type: 'scorpio', lat: -2.2, along: 9, flip: false, variant: 0 },
+      { type: 'hatchback', lat: -2.2, along: 16.5, flip: false, variant: 0 },
+      { type: 'auto', lat: 2.1, along: 7.5, flip: true, variant: 0 },
+      { type: 'bike', lat: 2.15, along: 12, flip: true, variant: 0 },
+      { type: 'police', lat: 2.25, along: 18, flip: true, variant: 0 },
+    ];
+    for (const d of defs) {
+      const v = new Vehicle(d.type, d.variant);
+      let px = x + fx * d.along + rx * d.lat;
+      let pz = z + fz * d.along + rz * d.lat;
+      // keep clear of buildings (parked slightly along the road if blocked)
+      for (let k = 0; k < 5; k++) {
+        if (!this.mgr.hash.pointBlocked(px, pz)) break;
+        px += fx * 3.5;
+        pz += fz * 3.5;
+      }
+      const pos = { x: px, z: pz };
+      this.mgr.hash.resolveCircle(pos, VEHICLE_SPECS[d.type].radius);
+      v.place(pos.x, pos.z, d.flip ? yaw + Math.PI : yaw);
+      v.tag = 'parked';
+      this.drivables.push(v);
+      this.scene.add(v.root);
+    }
+  }
+
+  private buildSearchIndex(): void {
+    const entries: SearchEntry[] = [];
+    const m = this.manifest;
+    const sp = m.spawn;
+    const dist = (x: number, z: number): string => {
+      const d = Math.hypot(x - sp.x, z - sp.z);
+      return d > 950 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`;
+    };
+    const g = this.graphData;
+    // first graph node of every named street
+    const streetNode = new Map<number, number>();
+    for (const e of g.e) {
+      const ni = e[4];
+      if (ni >= 0 && !streetNode.has(ni)) streetNode.set(ni, e[0]);
+    }
+    const gIdx = new Map<string, number>();
+    g.streets.forEach((n, i) => gIdx.set(n, i));
+    for (const s of m.streets) {
+      const gi = gIdx.get(s.n);
+      const node = gi !== undefined ? streetNode.get(gi) : undefined;
+      if (node === undefined) continue;
+      entries.push({
+        label: s.n,
+        sub: `${highwayLabel(s.h)}${s.hi ? ' · ' + s.hi : ''} · ${dist(this.nav.xs[node], this.nav.zs[node])}`,
+        kind: 'STREET', x: this.nav.xs[node], z: this.nav.zs[node],
+      });
+    }
+    // zones
+    for (const z of m.zones) {
+      entries.push({ label: z.n, sub: `${z.k} · ${dist(z.x, z.z)}`, kind: 'AREA', x: z.x, z: z.z });
+    }
+    // chaurahas
+    m.landmarks.chaurahas.forEach((c, i) => {
+      entries.push({
+        label: c.n || `Chauraha ${i + 1} (${c.deg}-way junction)`,
+        sub: `${c.deg} roads meet · ${dist(c.x, c.z)}`,
+        kind: 'CHAURAHA', x: c.x, z: c.z,
+      });
+    });
+    // stunt ramps
+    for (const s of m.landmarks.stunts) {
+      entries.push({ label: `Stunt Ramp — ${s.name}`, sub: `Ramp on ${s.name} · ${dist(s.x, s.z)}`, kind: 'STUNT RAMP', x: s.x, z: s.z });
+    }
+    // POIs
+    for (const p of m.pois) {
+      entries.push({
+        label: p.n,
+        sub: `${p.k.replace(/_/g, ' ')} · ${dist(p.x, p.z)}`,
+        kind: p.k.replace(/_/g, ' ').toUpperCase(), x: p.x, z: p.z,
+      });
+    }
+    entries.sort((a, b) => a.label.localeCompare(b.label));
+    this.searchEntries = entries;
+  }
+
+  // ---------------------------------------------------------------------
+  // Quality / time / resize
+  // ---------------------------------------------------------------------
+  private applyQuality(): void {
+    const q = this.quality.settings;
+    this.renderer.setPixelRatio(q.pixelRatio);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.mgr.setRadius(q.windowRadius);
+    this.dayNight.configureShadow(q.shadows, q.shadowSize, q.tier === 'High' ? 108 : 74);
+    const win = this.quality.tier === 'Low' ? '2x2' : q.windowRadius === 2 ? '5x5' : '3x3';
+    this.hud.setQualityUI(
+      this.quality.mode,
+      `Active tier: ${q.tier} (${this.quality.mode}) · window ${win} · shadows ${q.shadows ? `${q.shadowSize}px` : 'off'} · pixel ratio ${q.pixelRatio.toFixed(2)}`,
+    );
+  }
+
+  private cycleTime(): void {
+    this.dayNight.cycle();
+    this.applyTimeUI();
+    this.hud.toast(`Time of day · ${this.dayNight.preset.name}`);
+  }
+
+  private applyTimeUI(): void {
+    const p = this.dayNight.preset;
+    const night = this.dayNight.isNight;
+    this.hud.setTime(p.name, this.timeIcons[this.dayNight.index] ?? '☀');
+    this.mgr.props.setNight(night);
+    this.landmarks.setNight(night);
+    this.effects.setNight(night);
+  }
+
+  private onResize(): void {
+    const w = window.innerWidth, h = window.innerHeight;
+    if (w === this.resizeW && h === this.resizeH) return;
+    this.resizeW = w; this.resizeH = h;
+    this.rig.resize(w, h);
+    this.renderer.setPixelRatio(this.quality.settings.pixelRatio);
+    this.renderer.setSize(w, h, false);
+  }
+
+  // ---------------------------------------------------------------------
+  // Game flow
+  // ---------------------------------------------------------------------
+  private startGame(): void {
+    if (this.running) return;
+    this.audio.unlock();
+    this.running = true;
+    this.paused = false;
+    this.hud.hideLoading();
+    this.hud.setCam(this.rig.mode);
+    this.rig.snap();
+    this.hud.setCash(this.cash);
+    this.missions.startCurrent();
+    this.hud.toast('Welcome to Raebareli! Walk, ride or drive the real streets.', 4200);
+  }
+
+  private setPaused(p: boolean): void {
+    if (!this.running) return;
+    this.paused = p;
+    if (p) {
+      this.hud.openPause();
+      this.audio.setHorn(false);
+      this.touch.reset();
+      this.hud.setPauseStats(`FPS ${this.quality.fps.toFixed(0)} · tier ${this.quality.tier} · chunks ${this.mgr.active.size}/${this.mgr.wantedCount} · draw calls ${this.renderer.info.render.calls} · cash ₹${this.cash} · missions passed ${this.missions.completed}`);
+      this.hud.setQualityUI(this.quality.mode, `Active tier: ${this.quality.tier}`);
+    } else {
+      this.hud.closePause();
+      this.last = performance.now();
+      this.acc = 0;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // GPS
+  // ---------------------------------------------------------------------
+  private setGpsTarget(x: number, z: number, label: string): void {
+    this.gpsTarget = { x, z, label };
+    this.gpsLastNode = -1;
+    this.gpsT = 0;
+    this.recomputeGps();
+  }
+
+  private recomputeGps(): void {
+    const t = this.gpsTarget;
+    if (!t) return;
+    const p = this.driving ?? this.player;
+    const from = this.nav.nearest(p.x, p.z, 8);
+    const to = this.nav.nearest(t.x, t.z, 8);
+    if (from < 0 || to < 0) return;
+    this.gpsLastNode = from;
+    this.gpsT = 0;
+    const path = this.nav.findPath(from, to);
+    const pts: number[] = [];
+    let len = 0;
+    const push = (x: number, z: number): void => {
+      if (pts.length >= 2) {
+        const lx = pts[pts.length - 2], lz = pts[pts.length - 1];
+        const d = Math.hypot(x - lx, z - lz);
+        if (d < 0.5) return;
+        len += d;
+      }
+      pts.push(x, z);
+    };
+    push(p.x, p.z);
+    for (let i = 0; i < path.length; i++) push(this.nav.xs[path[i]], this.nav.zs[path[i]]);
+    if (Math.hypot(pts[pts.length - 2] - t.x, pts[pts.length - 1] - t.z) > 3) push(t.x, t.z);
+    if (pts.length >= 4) this.gps.setPoints(pts, len, t.x, t.z);
+    else this.gps.clear();
+  }
+
+  private onSearchPick(e: SearchEntry): void {
+    // snap to the nearest real road node so we never teleport inside a building
+    const node = this.nav.nearest(e.x, e.z, 10);
+    if (node < 0) return;
+    let tx = this.nav.xs[node], tz = this.nav.zs[node];
+    let tyaw = 0;
+    // heading along an outgoing edge when possible
+    const deg = this.nav.outCount(node);
+    if (deg > 0) {
+      const to = this.nav.outTo(node, 0);
+      tyaw = Math.atan2(this.nav.xs[to] - tx, this.nav.zs[to] - tz);
+    }
+    if (this.driving) {
+      this.driving.place(tx, tz, tyaw);
+      this.player.x = tx; this.player.z = tz;
+    } else {
+      // step off the exact node so we don't stand in the middle of traffic
+      tx += Math.cos(tyaw) * 1.6;
+      tz += -Math.sin(tyaw) * 1.6;
+      const pos = { x: tx, z: tz };
+      this.mgr.hash.resolveCircle(pos, 0.45);
+      this.player.teleport(pos.x, pos.z, tyaw);
+    }
+    this.rig.snap();
+    this.audio.play('teleport');
+    this.setGpsTarget(e.x, e.z, e.label);
+    this.hud.toast(`Teleported to ${e.label} · A* GPS route set (${this.gps.lengthM > 900 ? (this.gps.lengthM / 1000).toFixed(2) + ' km' : Math.round(this.gps.lengthM) + ' m'})`, 3400);
+  }
+
+  // ---------------------------------------------------------------------
+  // Vehicles: enter / exit / unstuck
+  // ---------------------------------------------------------------------
+  private toggleVehicle(): void {
+    if (this.driving) {
+      this.exitVehicle();
+      return;
+    }
+    // nearest parked drivable within reach
+    let best: Vehicle | null = null, bestD = 4.2;
+    for (const v of this.drivables) {
+      const d = Math.hypot(v.x - this.player.x, v.z - this.player.z);
+      if (d < bestD) { bestD = d; best = v; }
+    }
+    if (!best) return;
+    this.driving = best;
+    best.tag = 'player';
+    best.setRiderVisible(true);
+    this.player.setVisible(false);
+    this.audio.play('enter');
+    this.skidPrevValid = false;
+    this.hud.setPrompt(null);
+    if (this.gpsTarget) this.recomputeGps();
+  }
+
+  private exitVehicle(): void {
+    const v = this.driving;
+    if (!v) return;
+    v.tag = 'parked';
+    v.vx = 0; v.vz = 0; v.speed = 0; v.steer = 0;
+    v.setRiderVisible(false);
+    const r = v.spec.radius + 0.85;
+    const rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw);
+    const pos = { x: v.x + rx * r, z: v.z + rz * r };
+    if (this.mgr.hash.pointBlocked(pos.x, pos.z)) {
+      pos.x = v.x - rx * r; pos.z = v.z - rz * r;
+    }
+    this.mgr.hash.resolveCircle(pos, 0.45);
+    this.driving = null;
+    this.player.setVisible(true);
+    this.player.teleport(pos.x, pos.z, v.yaw);
+    this.player.y = v.y;
+    this.audio.play('exit');
+    if (this.gpsTarget) this.recomputeGps();
+  }
+
+  private unstuck(): void {
+    if (this.driving) {
+      this.driving.resetUpright(this.world);
+      this.driving.yaw += 0.4;
+      this.skidPrevValid = false;
+      this.hud.toast('Vehicle flipped upright.');
+    } else {
+      const node = this.nav.nearest(this.player.x, this.player.z, 8);
+      if (node >= 0) {
+        this.player.teleport(this.nav.xs[node], this.nav.zs[node], this.player.yaw);
+        this.rig.snap();
+        this.hud.toast('Unstuck: moved to the nearest road.');
+      }
+    }
+    this.audio.play('click');
+  }
+
+  // ---------------------------------------------------------------------
+  // Wanted system
+  // ---------------------------------------------------------------------
+  private addHeat(amount: number): void {
+    this.heat = Math.min(5.4, this.heat + amount);
+    this.sinceCrime = 0;
+    this.refreshStars();
+  }
+  private refreshStars(): void {
+    const s = this.heat < 1 ? 0 : Math.min(5, Math.floor(this.heat));
+    if (s !== this.stars) {
+      const up = s > this.stars;
+      this.stars = s;
+      this.hud.setWanted(s);
+      this.police.syncWanted(s, this.player.x, this.player.z);
+      if (up && s > 0) {
+        this.audio.play('wanted');
+        this.hud.toast(`WANTED LEVEL ${s} ★ — UP Police is on the way!`, 2600);
+      } else if (s === 0) {
+        this.hud.toast('You lost the police.', 2200);
+      }
+    }
+  }
+  private updateWanted(dt: number): void {
+    this.sinceCrime += dt;
+    if (this.heat > 0 && this.sinceCrime > 9) this.heat = Math.max(0, this.heat - dt * 0.1);
+    this.refreshStars();
+  }
+  private busted(): void {
+    this.heat = 0;
+    this.sinceCrime = 0;
+    this.stars = 0;
+    this.hud.setWanted(0);
+    this.police.syncWanted(0, this.player.x, this.player.z);
+    const fine = Math.min(this.cash, 250);
+    this.cash -= fine;
+    this.hud.setCash(this.cash, true);
+    if (this.driving) {
+      const v = this.driving;
+      v.tag = 'parked';
+      v.vx = 0; v.vz = 0; v.speed = 0;
+      v.setRiderVisible(false);
+      this.driving = null;
+      this.player.setVisible(true);
+    }
+    const sp = this.manifest.spawn;
+    this.player.teleport(sp.x, sp.z, sp.yaw);
+    this.rig.snap();
+    this.skidPrevValid = false;
+    this.audio.play('busted');
+    this.hud.banner('BUSTED', `UP Police caught you. Fine ₹${fine}. Released at ${sp.label}.`, 3200);
+  }
+
+  // ---------------------------------------------------------------------
+  // Fixed-step simulation
+  // ---------------------------------------------------------------------
+  private readVehicleInput(): VehicleInput {
+    const inp = this.input;
+    const up = inp.any('KeyW', 'ArrowUp');
+    const down = inp.any('KeyS', 'ArrowDown');
+    const left = inp.any('KeyA', 'ArrowLeft');
+    const right = inp.any('KeyD', 'ArrowRight');
+    return {
+      throttle: (up ? 1 : 0) - (down ? 1 : 0),
+      steer: (right ? 1 : 0) - (left ? 1 : 0),
+      handbrake: inp.isDown('Space'),
+      nitro: inp.any('ShiftLeft', 'ShiftRight'),
+    };
+  }
+
+  private simulate(dt: number): void {
+    this.simTime += dt;
+    const inp = this.input;
+    const camYaw = this.player.yaw; // camera-relative movement uses the camera heading below
+    void camYaw;
+    const camHeading = this.rig.mode === 'Orbit' ? Math.atan2(this.player.x - this.rig.camera.position.x, this.player.z - this.rig.camera.position.z) : this.rigHeading;
+
+    // ---- player / driven vehicle ----
+    let px: number, pz: number;
+    let vehAirborne = false;
+    const v = this.driving;
+    if (v) {
+      const vin = this.readVehicleInput();
+      const prevSpeed = Math.abs(v.speed);
+      v.update(dt, vin, this.world);
+      if (v.contact > 0.35 && this.crashCooldown <= 0) {
+        this.audio.play('crash');
+        this.crashCooldown = 0.45;
+      }
+      // AI / parked vehicle bumper collisions
+      this.resolveVehicleBumps(v, prevSpeed);
+      // skid marks + smoke
+      this.emitSkidAndSmoke(v, dt);
+      // keep the hidden player glued to the vehicle for camera / GPS maths
+      this.player.x = v.x; this.player.z = v.z; this.player.y = v.y;
+      px = v.x; pz = v.z;
+      vehAirborne = v.airborne;
+    } else {
+      const f = (inp.any('KeyW', 'ArrowUp') ? 1 : 0) - (inp.any('KeyS', 'ArrowDown') ? 1 : 0);
+      const s = (inp.any('KeyD', 'ArrowRight') ? 1 : 0) - (inp.any('KeyA', 'ArrowLeft') ? 1 : 0);
+      const jump = inp.wasPressed('Space');
+      if (jump) this.audio.play('jump');
+      this.player.update(dt, { forward: f, strafe: s, jump, sprint: inp.any('ShiftLeft', 'ShiftRight') }, camHeading, this.mgr.hash, this.landmarks);
+      px = this.player.x; pz = this.player.z;
+      this.skidPrevValid = false;
+    }
+    this.player.sync(dt);
+    if (this.crashCooldown > 0) this.crashCooldown -= dt;
+
+    // ---- traffic, pedestrians, police ----
+    const range = this.quality.settings.entityRange;
+    const obstacles: Vehicle[] = [];
+    if (v) obstacles.push(v);
+    for (const d of this.drivables) if (d !== v) obstacles.push(d);
+    for (const c of this.traffic.cars) obstacles.push(c.v);
+    for (const u of this.police.units) if (u.active) obstacles.push(u.v);
+    this.traffic.update(dt, px, pz, this.world, range, obstacles, () => {
+      if (this.hornCooldown <= 0) {
+        this.audio.play('click');
+        this.hornCooldown = 1.2;
+      }
+    });
+    if (this.hornCooldown > 0) this.hornCooldown -= dt;
+    this.peds.update(dt, this.mgr, px, pz, range, v);
+
+    if (this.stars > 0) {
+      const caught = this.police.update(dt, { x: px, z: pz, kmh: v ? v.kmh : this.player.speed * 3.6, inVehicle: !!v }, this.world, obstacles);
+      if (caught) this.busted();
+    }
+
+    // ---- wanted decay, missions ----
+    this.updateWanted(dt);
+    this.missions.update(dt, px, pz, vehAirborne);
+
+    // ---- GPS refresh when the player left the route or after a detour ----
+    if (this.gpsTarget) {
+      this.gpsT += dt;
+      if (this.gpsT > 1.6) {
+        const nn = this.nav.nearest(px, pz, 6);
+        if (nn >= 0 && nn !== this.gpsLastNode) this.recomputeGps();
+        else this.gpsT = 0;
+      }
+    }
+  }
+
+  /** camera heading used for camera-relative on-foot movement */
+  private get rigHeading(): number {
+    const c = this.rig.camera;
+    // horizontal look direction of the camera
+    const dx = this.rigLookX - c.position.x, dz = this.rigLookZ - c.position.z;
+    if (Math.abs(dx) + Math.abs(dz) < 1e-4) return this.player.yaw;
+    return Math.atan2(dx, dz);
+  }
+  private rigLookX = 0;
+  private rigLookZ = 0;
+
+  private resolveVehicleBumps(v: Vehicle, prevSpeed: number): void {
+    const others: Vehicle[] = [];
+    for (const c of this.traffic.cars) if (c.active) others.push(c.v);
+    for (const d of this.drivables) if (d !== v) others.push(d);
+    for (const u of this.police.units) if (u.active) others.push(u.v);
+    for (const o of others) {
+      const dx = o.x - v.x, dz = o.z - v.z;
+      const rs = v.spec.radius + o.spec.radius;
+      const d2 = dx * dx + dz * dz;
+      if (d2 > rs * rs || d2 < 1e-6) continue;
+      const d = Math.sqrt(d2);
+      const nx = dx / d, nz = dz / d;
+      const overlap = rs - d;
+      // separate both bodies
+      v.x -= nx * overlap * 0.55; v.z -= nz * overlap * 0.55;
+      if (o.tag === 'parked') {
+        // parked cars stay put unless hit hard
+        if (prevSpeed > 3) { o.x += nx * overlap * 0.25; o.z += nz * overlap * 0.25; }
+      } else {
+        o.x += nx * overlap * 0.45; o.z += nz * overlap * 0.45;
+      }
+      // exchange a bit of momentum along the collision normal
+      const rvx = v.vx - o.vx, rvz = v.vz - o.vz;
+      const vn = rvx * nx + rvz * nz;
+      if (vn > 0) {
+        const j = vn * 0.75;
+        v.vx -= nx * j; v.vz -= nz * j;
+        o.vx += nx * j * 0.6; o.vz += nz * j * 0.6;
+        if (vn > 3 && this.crashCooldown <= 0) {
+          this.audio.play('crash');
+          this.crashCooldown = 0.5;
+          if (o.tag === 'traffic' || o.tag === 'police') {
+            this.addHeat(o.tag === 'police' ? 1.3 : 0.8);
+            this.hud.toast(o.tag === 'police' ? 'Assaulting police! Wanted level rising…' : 'Hit a civilian vehicle! Wanted level rising…', 2000);
+          }
+        }
+      }
+    }
+  }
+
+  private emitSkidAndSmoke(v: Vehicle, dt: number): void {
+    const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+    const rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw);
+    const rear = v.spec.wheelbase * 0.5;
+    const half = v.spec.radius * 0.5;
+    const lx = v.x - fx * rear - rx * half, lz = v.z - fz * rear - rz * half;
+    const rxp = v.x - fx * rear + rx * half, rzp = v.z - fz * rear + rz * half;
+    if (v.skid > 0.22 && !v.airborne) {
+      if (this.skidPrevValid) {
+        this.effects.addSkid(this.skidLX, this.skidLZ, lx, lz, 0.26);
+        this.effects.addSkid(this.skidRX, this.skidRZ, rxp, rzp, 0.26);
+      }
+      this.skidLX = lx; this.skidLZ = lz; this.skidRX = rxp; this.skidRZ = rzp;
+      this.skidPrevValid = true;
+      this.smokeT += dt;
+      if (this.smokeT > 0.04) {
+        this.smokeT = 0;
+        this.effects.addSmoke(lx + (Math.random() - 0.5) * 0.4, 0.25, lz + (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 1.6 - v.vx * 0.08, 1.0 + Math.random(), (Math.random() - 0.5) * 1.6 - v.vz * 0.08);
+        this.effects.addSmoke(rxp + (Math.random() - 0.5) * 0.4, 0.25, rzp + (Math.random() - 0.5) * 0.4, (Math.random() - 0.5) * 1.6 - v.vx * 0.08, 1.0 + Math.random(), (Math.random() - 0.5) * 1.6 - v.vz * 0.08);
+      }
+    } else {
+      this.skidPrevValid = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------
+  // Frame
+  // ---------------------------------------------------------------------
+  private frame(now: number): void {
+    requestAnimationFrame((t) => this.frame(t));
+    const rawDt = Math.min(0.05, Math.max(0.0005, (now - this.last) / 1000));
+    this.last = now;
+
+    // quality auto-scaler
+    if (this.quality.update(rawDt, now)) {
+      this.applyQuality();
+      if (this.running) this.hud.toast(`Graphics quality → ${this.quality.tier} (${this.quality.mode})`, 1800);
+    }
+    if (!this.running) {
+      // idle render behind the loading / play screen
+      this.renderer.render(this.scene, this.rig.camera);
+      this.input.endFrame();
+      return;
+    }
+
+    // ---- discrete keys ----
+    if (this.hud.isSearchOpen()) {
+      // Hud handles typing; allow Esc to close even when focus was lost
+      if (this.input.wasPressed('Escape')) this.hud.closeSearch();
+    } else if (this.input.wasPressed('Escape')) {
+      this.setPaused(!this.paused);
+    }
+    if (!this.paused) {
+      this.handleActionKeys();
+    }
+
+    // ---- simulation (fixed 1/60 s, max 3 steps per frame) ----
+    if (!this.paused) {
+      this.acc += rawDt;
+      let steps = 0;
+      while (this.acc >= STEP && steps < 3) {
+        this.simulate(STEP);
+        this.acc -= STEP;
+        steps++;
+      }
+      if (steps === 3) this.acc = 0;
+    }
+
+    // ---- per-frame visuals & streaming ----
+    this.updateFrame(rawDt, now);
+
+    // ---- render ----
+    this.renderer.render(this.scene, this.rig.camera);
+
+    // ---- debug overlay + HUD readouts after render ----
+    this.updateHud(rawDt, now);
+    this.input.endFrame();
+  }
+
+  private handleActionKeys(): void {
+    const inp = this.input;
+    if (inp.wasPressed('KeyV')) {
+      const m = this.rig.cycle();
+      this.hud.setCam(m);
+      this.audio.play('click');
+    }
+    if (inp.wasPressed('KeyT')) this.cycleTime();
+    if (inp.wasPressed('KeyG')) {
+      if (this.hud.isSearchOpen()) this.hud.closeSearch();
+      else this.hud.openSearch(this.searchEntries);
+    }
+    if (inp.wasPressed('KeyP')) {
+      this.debugOn = !this.debugOn;
+      if (!this.debugOn) this.hud.debug(false, '');
+    }
+    if (inp.wasPressed('KeyF') || inp.wasPressed('KeyE')) this.toggleVehicle();
+    if (inp.wasPressed('KeyR')) this.unstuck();
+  }
+
+  private updateFrame(dt: number, now: number): void {
+    const v = this.driving;
+    const px = v ? v.x : this.player.x;
+    const pz = v ? v.z : this.player.z;
+
+    // streaming (budgeted per frame)
+    this.mgr.update(px, pz, 4.0);
+    // the station platform + parked train are built as soon as the real rail chunks are active
+    if (!this.landmarks.trainBuilt) this.landmarks.placeStationAndTrain(this.mgr);
+
+    // camera
+    const target: CameraTarget = v
+      ? { x: v.x, y: v.y, z: v.z, yaw: v.yaw, speed: v.speed, inVehicle: true, hood: v.spec.hood }
+      : { x: this.player.x, y: this.player.y, z: this.player.z, yaw: this.player.yaw, speed: this.player.speed, inVehicle: false, hood: { x: 0, y: 0, z: 0 } };
+    if (this.paused) {
+      // frozen camera
+    } else {
+      this.rig.update(dt, target, this.input.dragX, this.input.dragY, now);
+    }
+    // remember where the camera looks for camera-relative walking
+    const look = this.rigLookDir;
+    this.rigLookX = this.rig.camera.position.x + look.x * 10;
+    this.rigLookZ = this.rig.camera.position.z + look.z * 10;
+    this.input.consumeDrag();
+
+    // entity visuals
+    for (const d of this.drivables) d.updateVisual(dt, this.dayNight.isNight);
+    for (const c of this.traffic.cars) if (c.active) c.v.updateVisual(dt, this.dayNight.isNight);
+    for (const u of this.police.units) if (u.active) u.v.updateVisual(dt, this.dayNight.isNight);
+
+    // headlights
+    const night = this.dayNight.isNight;
+    if (night && v) {
+      const fx = Math.sin(v.yaw), fz = Math.cos(v.yaw);
+      this.headSpot.position.set(v.x + fx * 1.9, v.y + 1.1, v.z + fz * 1.9);
+      this.headSpot.target.position.set(v.x + fx * 22, v.y - 0.4, v.z + fz * 22);
+      this.headSpot.target.updateMatrixWorld();
+      this.headSpot.intensity = 520;
+    } else {
+      this.headSpot.intensity = 0;
+    }
+
+    // audio: engine + horn
+    if (v && !this.paused) {
+      const kmh = v.kmh;
+      const bounds = [0, 22, 45, 74, 108, 170];
+      let g = 0;
+      while (g < 4 && kmh > bounds[g + 1]) g++;
+      const lo = bounds[g], hi = bounds[g + 1];
+      const rpm = 0.18 + 0.82 * Math.max(0, Math.min(1, (kmh - lo) / (hi - lo)));
+      const load = Math.min(1, Math.abs(v.speed) / v.spec.maxSpeed + (v.nitroActive ? 0.4 : 0));
+      this.audio.setEngine(true, rpm, load, v.skid, v.nitroActive);
+    } else {
+      this.audio.setEngine(false, 0, 0, 0, false);
+    }
+    this.audio.setHorn(!this.paused && this.input.isDown('KeyH'), v?.type === 'police');
+
+    // sky, fog, shadows, water
+    const cam = this.rig.camera.position;
+    this.dayNight.update(dt, cam.x, cam.y, cam.z, px, pz, this.quality.settings.fogDensity);
+    this.gps.update(dt);
+    this.effects.update(dt);
+
+    // HUD timers
+    this.hud.tick(dt);
+    this.streetT -= dt;
+  }
+
+  private get rigLookDir(): THREE.Vector3 {
+    return this.rig.camera.getWorldDirection(this._lookTmp);
+  }
+  private _lookTmp = new THREE.Vector3();
+
+  private updateHud(_dt: number, _now: number): void {
+    const v = this.driving;
+    const px = v ? v.x : this.player.x;
+    const pz = v ? v.z : this.player.z;
+
+    // street name + zone toast (4x per second)
+    if (this.streetT <= 0) {
+      this.streetT = 0.25;
+      const hit = this.mgr.streetAt(px, pz, 26);
+      let name = 'Off-road';
+      let sub = 'UP-33 · RAEBARELI 1:1';
+      if (hit) {
+        name = hit.name || highwayLabel(hit.h);
+        if (hit.hi && hit.name) sub = `${hit.hi} · UP-33`;
+      } else {
+        // fallback: nearest named street on the graph
+        const nn = this.nav.nearest(px, pz, 4);
+        if (nn >= 0) {
+          const deg = this.nav.outCount(nn);
+          for (let k = 0; k < deg; k++) {
+            const sn = this.nav.outName(nn, k);
+            if (sn) { name = sn; break; }
+          }
+        }
+      }
+      this.hud.setStreet(name, sub);
+      // zone toast on entering a new area
+      let area = name;
+      for (const z of this.manifest.zones) {
+        if (z.k === 'city' || z.k === 'town' || z.k === 'suburb' || z.k === 'neighbourhood' || z.k === 'quarter' || z.k === 'village') {
+          if (Math.hypot(px - z.x, pz - z.z) < 2600) { area = z.n; break; }
+        }
+      }
+      if (area !== this.lastArea) {
+        if (this.lastArea !== '') this.hud.zoneToast(`Entering ${area}`);
+        this.lastArea = area;
+      }
+    }
+
+    // speedometer
+    let kmh = this.player.speed * 3.6;
+    let gear = this.player.speed > 0.4 ? 'W' : 'P';
+    if (v) {
+      kmh = v.kmh;
+      if (v.speed < -0.4) gear = 'R';
+      else if (kmh < 1) gear = 'N';
+      else if (kmh < 24) gear = '1';
+      else if (kmh < 46) gear = '2';
+      else if (kmh < 74) gear = '3';
+      else if (kmh < 110) gear = '4';
+      else gear = '5';
+    } else if (this.player.speed > 5.4) gear = 'RUN';
+    this.hud.setSpeed(kmh, gear, v ? v.spec.name : 'On foot', v ? v.nitro : 0, !!v && v.nitroActive, !!v);
+
+    // floating prompt
+    if (v) {
+      this.hud.setPrompt('<b>F</b> Exit vehicle');
+    } else {
+      let near: Vehicle | null = null, bestD = 4.2;
+      for (const d of this.drivables) {
+        const dd = Math.hypot(d.x - this.player.x, d.z - this.player.z);
+        if (dd < bestD) { bestD = dd; near = d; }
+      }
+      this.hud.setPrompt(near ? `<b>F</b> Drive ${near.spec.name}` : null);
+    }
+
+    // mission card
+    const def = this.missions.currentDef;
+    if (def) {
+      const running = this.missions.state === 'running';
+      const obj = this.missions.currentObjective;
+      this.hud.setMission(def.title, `+₹${this.missions.rewardNow.toLocaleString('en-IN')}`, obj ? obj.label : '—', this.missions.timeLeft, running);
+    }
+
+    // minimap
+    const policeList: Vehicle[] = [];
+    for (const u of this.police.units) if (u.active) policeList.push(u.v);
+    const trafficList: Vehicle[] = [];
+    for (const c of this.traffic.cars) if (c.active) trafficList.push(c.v);
+    const mobj = this.missions.state === 'running' ? this.missions.currentObjective : null;
+    this.minimap.draw(this.mgr, {
+      px, pz,
+      yaw: v ? v.yaw : this.player.yaw,
+      gps: this.gps.points,
+      mission: mobj ? { x: mobj.x, z: mobj.z } : (this.gpsTarget ? { x: this.gpsTarget.x, z: this.gpsTarget.z } : null),
+      police: policeList,
+      traffic: trafficList,
+      viewRadius: 150,
+    }, _now / 1000);
+
+    // debug overlay
+    if (this.debugOn) {
+      const info = this.renderer.info.render;
+      const q = this.quality.settings;
+      const lines = [
+        `FPS ${this.quality.fps.toFixed(1)}  frame ${this.quality.frameMs.toFixed(2)} ms  mode ${this.quality.mode}`,
+        `draw calls ${info.calls}  triangles ${info.triangles.toLocaleString('en-IN')}  tier ${q.tier}`,
+        `chunks ${this.mgr.active.size}/${this.mgr.wantedCount} loaded  queue ${this.mgr.pendingCount}  built ${this.mgr.builtChunks}`,
+        `police ${this.police.activeCount}  cars ${trafficList.length}  lights ${this.mgr.props.lightCount}  trees ${this.mgr.props.treeCount}`,
+        `lat/lon ${formatLatLon(px, pz)}  x ${px.toFixed(1)} z ${pz.toFixed(1)}`,
+        `speed ${kmh.toFixed(0)} km/h  heat ${this.heat.toFixed(2)}  cash ₹${this.cash}  time ${this.dayNight.preset.name}`,
+      ];
+      this.hud.debug(true, lines.join('\n'));
+    }
+  }
+}
+
+const game = new Game();
+// debug handle for the browser console / automated checks
+(window as unknown as { __up33?: Game }).__up33 = game;
+game.boot().catch((err) => {
+  console.error(err);
+  const status = document.getElementById('load-status');
+  if (status) status.textContent = `Failed to start: ${err instanceof Error ? err.message : String(err)}`;
+});

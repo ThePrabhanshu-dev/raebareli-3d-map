@@ -1,0 +1,566 @@
+/**
+ * ChunkManager.ts
+ * Streams the baked 250m x 250m real-map chunks around the player.
+ *  - dynamic active window: 5x5 High, 3x3 Medium, 2x2 Low
+ *  - LRU cache of parsed chunk JSON (instant re-entry)
+ *  - incremental builds: at most 2 chunks per frame and a small time budget
+ *  - full geometry disposal + collider / prop cleanup on unload
+ */
+import * as THREE from 'three';
+import type { ChunkData, Manifest, RoadPiece } from './types';
+import type { Materials } from './Textures';
+import { GeoBuilder, flatToVec, seededRandom } from './GeomUtil';
+import { addStrip, buildRoadGeometry, roadsideTreeSpots, type RoadSegment, type LightSpot } from './RoadBuilder';
+import { buildBuildingGeometry } from './BuildingBuilder';
+import { PropsField, type TreeSpot } from './Props';
+import { SpatialHash, type Collider } from './SpatialHash';
+
+const CS = 250;
+const CACHE_MAX = 90;
+
+export interface ActiveChunk {
+  key: string;
+  cx: number;
+  cz: number;
+  group: THREE.Group;
+  data: ChunkData;
+  segments: RoadSegment[];
+  tris: number;
+  draws: number;
+}
+
+export interface StreetHit {
+  name: string;
+  hi: string;
+  h: string;
+  dist: number;
+}
+
+/** Scatter deterministic trees inside a park polygon (grid jitter, inside test). */
+function scatterTrees(poly: number[], seed: number, maxCount: number, kind: number): TreeSpot[] {
+  const out: TreeSpot[] = [];
+  const n = poly.length / 2;
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (let i = 0; i < n; i++) {
+    const x = poly[i * 2], z = poly[i * 2 + 1];
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  const rnd = seededRandom(seed);
+  const step = 8.5;
+  for (let z = minZ + 4; z < maxZ - 3; z += step) {
+    for (let x = minX + 4; x < maxX - 3; x += step) {
+      const px = x + (rnd() - 0.5) * 5, pz = z + (rnd() - 0.5) * 5;
+      if (rnd() < 0.22) continue;
+      if (!pointInRing(poly, n, px, pz)) continue;
+      // keep trees away from the polygon border
+      if (!pointInRing(poly, n, px + 3, pz) || !pointInRing(poly, n, px - 3, pz) || !pointInRing(poly, n, px, pz + 3) || !pointInRing(poly, n, px, pz - 3)) continue;
+      out.push({ x: px, z: pz, h: 5.5 + rnd() * 4.2, kind: (kind + Math.floor(rnd() * 3)) % 3 });
+      if (out.length >= maxCount) return out;
+    }
+  }
+  return out;
+}
+
+function pointInRing(pts: number[], n: number, x: number, z: number): boolean {
+  let inside = false;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = pts[i * 2], zi = pts[i * 2 + 1];
+    const xj = pts[j * 2], zj = pts[j * 2 + 1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+
+export class ChunkManager {
+  readonly props: PropsField;
+  readonly hash = new SpatialHash();
+  active = new Map<string, ActiveChunk>();
+  readonly base: string;
+  private scene: THREE.Scene;
+  private mats: Materials;
+  private radius = 2;
+  private lastAx = NaN;
+  private lastAz = NaN;
+  private cache = new Map<string, ChunkData>();
+  private missing = new Set<string>();
+  private loading = new Set<string>();
+  private fetchQueue: string[] = [];
+  private readyList: string[] = [];
+  private wanted = new Set<string>();
+  private activeFetches = 0;
+  private maxFetches = 6;
+  private builtTotal = 0;
+  private destroyed = false;
+
+  constructor(scene: THREE.Scene, manifest: Manifest, mats: Materials, base: string) {
+    this.scene = scene;
+    this.mats = mats;
+    this.base = base;
+    this.props = new PropsField(scene, mats);
+    this.hash.setBounds(manifest.bounds);
+
+    // base ground plane under everything (covers gaps between chunks)
+    const span = Math.max(manifest.bounds.maxX - manifest.bounds.minX, manifest.bounds.maxZ - manifest.bounds.minZ) + 4000;
+    const ground = new THREE.Mesh(new THREE.PlaneGeometry(span, span), mats.ground);
+    ground.rotation.x = -Math.PI / 2;
+    ground.position.set((manifest.bounds.minX + manifest.bounds.maxX) / 2, -0.06, (manifest.bounds.minZ + manifest.bounds.maxZ) / 2);
+    ground.receiveShadow = true;
+    ground.name = 'ground';
+    scene.add(ground);
+  }
+
+  static key(cx: number, cz: number): string {
+    return `${cx}|${cz}`;
+  }
+
+  setRadius(radius: number): void {
+    if (radius === this.radius) return;
+    this.radius = radius;
+    this.lastAx = NaN;
+  }
+  get currentRadius(): number {
+    return this.radius;
+  }
+  get builtChunks(): number {
+    return this.builtTotal;
+  }
+  get pendingCount(): number {
+    return this.fetchQueue.length + this.readyList.length + this.activeFetches;
+  }
+  get wantedCount(): number {
+    return this.wanted.size;
+  }
+
+  /** Call every frame. px,pz = player position. */
+  update(px: number, pz: number, budgetMs = 4.5): void {
+    const chunkX = Math.floor(px / CS), chunkZ = Math.floor(pz / CS);
+    // anchor for the 2x2 window: the 2x2 block of chunks that contains the player
+    const ax = this.radius === 0 ? Math.floor((px - CS / 2) / CS) : chunkX;
+    const az = this.radius === 0 ? Math.floor((pz - CS / 2) / CS) : chunkZ;
+    if (ax !== this.lastAx || az !== this.lastAz) {
+      this.lastAx = ax;
+      this.lastAz = az;
+      this.refreshWindow(px, pz, ax, az);
+    }
+    this.pumpFetches();
+    this.buildReady(px, pz, chunkX, chunkZ, budgetMs);
+    this.props.update();
+  }
+
+  private refreshWindow(px: number, pz: number, ax: number, az: number): void {
+    const list: [number, number][] = [];
+    if (this.radius === 0) {
+      for (let dx = 0; dx <= 1; dx++) for (let dz = 0; dz <= 1; dz++) list.push([ax + dx, az + dz]);
+    } else {
+      for (let dx = -this.radius; dx <= this.radius; dx++) {
+        for (let dz = -this.radius; dz <= this.radius; dz++) list.push([ax + dx, az + dz]);
+      }
+    }
+    const wanted = new Set<string>();
+    const queue: { key: string; d: number; cx: number; cz: number }[] = [];
+    for (const [cx, cz] of list) {
+      const key = ChunkManager.key(cx, cz);
+      wanted.add(key);
+      if (this.active.has(key) || this.loading.has(key) || this.missing.has(key)) continue;
+      const d = Math.hypot((cx + 0.5) * CS - px, (cz + 0.5) * CS - pz);
+      queue.push({ key, d, cx, cz });
+    }
+    // drop entries for chunks that left the window
+    this.fetchQueue = this.fetchQueue.filter((k) => wanted.has(k));
+    this.readyList = this.readyList.filter((k) => wanted.has(k));
+    queue.sort((a, b) => a.d - b.d);
+    for (const q of queue) {
+      if (this.cache.has(q.key)) {
+        if (!this.readyList.includes(q.key)) this.readyList.push(q.key);
+      } else if (!this.fetchQueue.includes(q.key)) {
+        this.fetchQueue.push(q.key);
+      }
+    }
+    // unload chunks outside the window
+    for (const [key, ch] of this.active) {
+      if (!wanted.has(key)) this.unloadChunk(key, ch);
+    }
+    this.wanted = wanted;
+  }
+
+  private pumpFetches(): void {
+    while (this.activeFetches < this.maxFetches && this.fetchQueue.length > 0) {
+      const key = this.fetchQueue.shift() as string;
+      if (this.active.has(key) || this.loading.has(key) || this.missing.has(key) || this.readyList.includes(key)) continue;
+      if (this.cache.has(key)) {
+        this.readyList.push(key);
+        continue;
+      }
+      const [cxs, czs] = key.split('|');
+      const cx = parseInt(cxs, 10), cz = parseInt(czs, 10);
+      this.loading.add(key);
+      this.activeFetches++;
+      const url = `${this.base}world/chunks/c_${cx}_${cz}.json`;
+      fetch(url)
+        .then((res) => {
+          if (res.status === 404) return null;
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          return res.json() as Promise<ChunkData>;
+        })
+        .then((data) => {
+          if (this.destroyed) return;
+          if (data) {
+            this.cachePut(key, data);
+            if (this.wanted.has(key)) this.readyList.push(key);
+          } else {
+            this.missing.add(key);
+          }
+        })
+        .catch(() => {
+          // transient network error: allow a later retry
+        })
+        .finally(() => {
+          this.loading.delete(key);
+          this.activeFetches--;
+        });
+    }
+  }
+
+  private buildReady(px: number, pz: number, chunkX: number, chunkZ: number, budgetMs: number): void {
+    if (this.readyList.length === 0) return;
+    // only build chunks inside the current window, nearest first
+    const dist = (key: string): number => {
+      const [a, b] = key.split('|');
+      const cx = parseInt(a, 10), cz = parseInt(b, 10);
+      if (this.radius === 0) {
+        const ax = this.lastAx, az = this.lastAz;
+        return (cx === ax || cx === ax + 1) && (cz === az || cz === az + 1) ? Math.hypot((cx + 0.5) * CS - px, (cz + 0.5) * CS - pz) : Infinity;
+      }
+      const inWin = Math.abs(cx - chunkX) <= this.radius && Math.abs(cz - chunkZ) <= this.radius;
+      return inWin ? Math.hypot((cx + 0.5) * CS - px, (cz + 0.5) * CS - pz) : Infinity;
+    };
+    this.readyList.sort((a, b) => dist(a) - dist(b));
+    const t0 = performance.now();
+    let built = 0;
+    while (this.readyList.length > 0 && built < 2) {
+      const key = this.readyList[0];
+      const d = dist(key);
+      if (!Number.isFinite(d)) {
+        // left the window while loading
+        this.readyList.shift();
+        continue;
+      }
+      this.readyList.shift();
+      if (this.active.has(key)) continue;
+      const data = this.cacheGet(key);
+      if (!data) continue;
+      this.buildChunk(key, data);
+      built++;
+      if (performance.now() - t0 > budgetMs) break;
+    }
+  }
+
+  private cachePut(key: string, data: ChunkData): void {
+    if (this.cache.has(key)) this.cache.delete(key);
+    this.cache.set(key, data);
+    if (this.cache.size > CACHE_MAX) {
+      // evict the least recently used entry that is not active
+      for (const k of this.cache.keys()) {
+        if (!this.active.has(k)) {
+          this.cache.delete(k);
+          break;
+        }
+      }
+    }
+  }
+
+  private cacheGet(key: string): ChunkData | undefined {
+    const d = this.cache.get(key);
+    if (d) {
+      this.cache.delete(key);
+      this.cache.set(key, d);
+    }
+    return d;
+  }
+
+  // -------------------------------------------------------------------------
+  // Chunk building
+  // -------------------------------------------------------------------------
+  private buildChunk(key: string, data: ChunkData): void {
+    const t0 = performance.now();
+    const m = this.mats;
+    const road = new GeoBuilder();
+    const concrete = new GeoBuilder();
+    const wall = new GeoBuilder();
+    const detail = new GeoBuilder();
+    const grass = new GeoBuilder();
+    const rail = new GeoBuilder();
+    const water = new GeoBuilder();
+
+    // roads, sidewalks, bridges, junction pads, street lights
+    const { segments, lights } = buildRoadGeometry(data, road, concrete);
+
+    // buildings: walls/roofs, facade details, silhouettes, roof props
+    const { boxes, tanks } = buildBuildingGeometry(data, wall, detail);
+
+    // railways
+    for (const r of data.rails) {
+      const pts = flatToVec(r.p);
+      if (pts.length >= 2) addStrip(rail, pts, -1.8, 1.8, 0.07, [1, 1, 1], 'rail');
+    }
+
+    // water: areas (rivers, ponds) + waterway ribbons (Sai River line, Sharda canal, drains)
+    for (const wa of data.waterAreas) {
+      addWaterPolygon(water, wa.p, 0.03);
+    }
+    for (const ww of data.waterways) {
+      const pts = flatToVec(ww.p);
+      if (pts.length < 2) continue;
+      const hw = Math.max(1.5, ww.w / 2);
+      addStrip(water, pts, -hw, hw, 0.035, [1, 1, 1], 'metric', 0.05);
+    }
+
+    // green areas
+    const trees: TreeSpot[] = [];
+    for (const g of data.greens) {
+      addGreenPolygon(grass, g.p, g.id);
+      const kind = g.t === 'garden' ? 1 : g.t === 'park' ? 2 : 0;
+      trees.push(...scatterTrees(g.p, g.id, g.t === 'grass' ? 18 : 64, kind));
+    }
+    // roadside trees
+    trees.push(...roadsideTreeSpots(segments, data.cx, data.cz));
+
+    // ---- meshes -------------------------------------------------------------
+    const group = new THREE.Group();
+    group.name = `chunk_${key}`;
+    let draws = 0, tris = 0;
+    const addMesh = (gb: GeoBuilder, mat: THREE.Material, opts: { cast?: boolean; receive?: boolean; renderOrder?: number; name: string }): void => {
+      const geo = gb.build();
+      gb.clear();
+      if (!geo) return;
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.castShadow = !!opts.cast;
+      mesh.receiveShadow = !!opts.receive;
+      if (opts.renderOrder !== undefined) mesh.renderOrder = opts.renderOrder;
+      mesh.name = `${opts.name}_${key}`;
+      mesh.matrixAutoUpdate = false;
+      mesh.updateMatrix();
+      group.add(mesh);
+      draws++;
+      tris += geo.index ? geo.index.count / 3 : 0;
+    };
+    addMesh(road, m.road, { receive: true, name: 'road' });
+    addMesh(concrete, m.concrete, { receive: true, cast: false, name: 'concrete' });
+    addMesh(wall, m.wall, { cast: true, receive: true, name: 'walls' });
+    addMesh(detail, m.detail, { receive: true, cast: false, name: 'detail' });
+    addMesh(grass, m.grass, { receive: true, name: 'grass' });
+    addMesh(rail, m.rail, { receive: true, name: 'rail' });
+    addMesh(water, m.water, { receive: false, renderOrder: 1, name: 'water' });
+
+    // roof props: parapet slabs + AC units (unit box) and water tanks (unit cylinder)
+    if (boxes.length || tanks.length) {
+      const propMats = makePropMaterials(m);
+      if (boxes.length) {
+        const im = new THREE.InstancedMesh(UNIT_BOX, propMats.box, boxes.length);
+        fillInstances(im, boxes);
+        im.castShadow = false;
+        im.receiveShadow = true;
+        im.name = `roofbox_${key}`;
+        group.add(im);
+        draws++;
+        tris += 12 * boxes.length;
+      }
+      if (tanks.length) {
+        const im = new THREE.InstancedMesh(UNIT_CYL, propMats.tank, tanks.length);
+        fillInstances(im, tanks);
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.name = `rooftank_${key}`;
+        group.add(im);
+        draws++;
+        tris += 40 * tanks.length;
+      }
+    }
+
+    this.scene.add(group);
+    this.active.set(key, { key, cx: data.cx, cz: data.cz, group, data, segments, tris, draws });
+    this.builtTotal++;
+    void t0;
+
+    // colliders for buildings
+    for (const b of data.buildings) {
+      const pts = b.p;
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < pts.length; i += 2) {
+        const x = pts[i], z = pts[i + 1];
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      }
+      const col: Collider = { id: b.id, pts, minX, minZ, maxX, maxZ, stamp: 0 };
+      this.hash.addCollider(key, col);
+    }
+    // instanced props
+    this.props.addChunk(key, lights, trees);
+  }
+
+  private unloadChunk(key: string, ch: ActiveChunk): void {
+    this.scene.remove(ch.group);
+    ch.group.traverse((o) => {
+      const inst = o as THREE.InstancedMesh;
+      if (inst.isInstancedMesh) {
+        inst.dispose();
+        return;
+      }
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry && mesh.geometry !== UNIT_BOX && mesh.geometry !== UNIT_CYL) {
+        mesh.geometry.dispose();
+      }
+    });
+    this.hash.removeChunk(key);
+    this.props.removeChunk(key);
+    this.active.delete(key);
+  }
+
+  // -------------------------------------------------------------------------
+  // Queries
+  // -------------------------------------------------------------------------
+  /** Nearest named road segment to (x,z) within maxDist, from active chunks. */
+  streetAt(x: number, z: number, maxDist = 26): StreetHit | null {
+    let best: StreetHit | null = null;
+    for (const ch of this.active.values()) {
+      // quick reject using chunk bounds
+      const minX = ch.cx * CS, minZ = ch.cz * CS;
+      if (x < minX - maxDist - 20 || x > minX + CS + maxDist + 20 || z < minZ - maxDist - 20 || z > minZ + CS + maxDist + 20) continue;
+      for (const s of ch.segments) {
+        const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
+        const len2 = dx * dx + dz * dz;
+        if (len2 < 1e-6) continue;
+        let t = ((x - s.x1) * dx + (z - s.z1) * dz) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = s.x1 + dx * t, pz = s.z1 + dz * t;
+        const d = Math.hypot(x - px, z - pz) - s.w / 2;
+        if (d > maxDist) continue;
+        const major = s.h === 'trunk' || s.h === 'primary' || s.h === 'secondary' ? -6 : 0;
+        const score = Math.max(0, d) + major;
+        if (!best || score < best.dist) {
+          best = {
+            name: s.n || s.nh || (s.h === 'footway' ? 'Footpath' : ''),
+            hi: s.nh,
+            h: s.h,
+            dist: score,
+          };
+        }
+      }
+    }
+    return best;
+  }
+
+  /** All active motor segments (used by PedestrianAI / TrafficAI helpers). */
+  forEachSegment(cb: (seg: RoadSegment, chunk: ActiveChunk) => void): void {
+    for (const ch of this.active.values()) for (const s of ch.segments) cb(s, ch);
+  }
+
+  /** Warm up the chunks around a point (used by the loading screen). */
+  async preload(px: number, pz: number, minChunks: number, onProgress: (loaded: number, total: number) => void, timeoutMs = 9000): Promise<void> {
+    this.radius = 1;
+    this.lastAx = NaN;
+    const t0 = performance.now();
+    this.update(px, pz, 1000);
+    // build immediately (ignore the per-frame budget while loading)
+    while (performance.now() - t0 < timeoutMs) {
+      this.pumpFetches();
+      const before = this.readyList.length;
+      if (before > 0) {
+        this.readyList.sort((a, b) => {
+          const [ax, az] = a.split('|'), [bx, bz] = b.split('|');
+          const da = Math.hypot((+ax + 0.5) * CS - px, (+az + 0.5) * CS - pz);
+          const db = Math.hypot((+bx + 0.5) * CS - px, (+bz + 0.5) * CS - pz);
+          return da - db;
+        });
+        const key = this.readyList.shift() as string;
+        const data = this.cache.get(key);
+        if (data && !this.active.has(key)) this.buildChunk(key, data);
+      }
+      const total = Math.max(minChunks, this.wanted.size);
+      onProgress(Math.min(this.active.size, total), total);
+      if (this.active.size >= minChunks) break;
+      await new Promise((r) => setTimeout(r, 16));
+    }
+    this.props.update();
+  }
+
+  dispose(): void {
+    this.destroyed = true;
+    for (const [key, ch] of this.active) this.unloadChunk(key, ch);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Shared unit geometries & instanced prop materials
+// ---------------------------------------------------------------------------
+const UNIT_BOX = new THREE.BoxGeometry(1, 1, 1);
+const UNIT_CYL = new THREE.CylinderGeometry(0.5, 0.5, 1, 10);
+
+interface PropMats {
+  box: THREE.Material;
+  tank: THREE.Material;
+}
+
+function makePropMaterials(m: Materials): PropMats {
+  // instance colours multiply the roof texture; one material per instanced mesh type
+  return { box: m.roof, tank: m.roof };
+}
+
+function fillInstances(im: THREE.InstancedMesh, list: { x: number; y: number; z: number; sx: number; sy: number; sz: number; yaw: number; r: number; g: number; b: number }[]): void {
+  const dummy = new THREE.Object3D();
+  const color = new THREE.Color();
+  for (let i = 0; i < list.length; i++) {
+    const p = list[i];
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.yaw, 0);
+    dummy.scale.set(p.sx, p.sy, p.sz);
+    dummy.updateMatrix();
+    im.setMatrixAt(i, dummy.matrix);
+    color.setRGB(p.r, p.g, p.b);
+    im.setColorAt(i, color);
+  }
+  im.instanceMatrix.needsUpdate = true;
+  if (im.instanceColor) im.instanceColor.needsUpdate = true;
+  im.computeBoundingSphere();
+}
+
+/** Add a triangle with upward geometric winding regardless of the contour orientation. */
+function addUpTri(
+  gb: GeoBuilder, A: number[], B: number[], C: number[],
+  uA: number[], uB: number[], uC: number[], r: number, g: number, b: number,
+): void {
+  const ny = (B[2] - A[2]) * (C[0] - A[0]) - (B[0] - A[0]) * (C[2] - A[2]);
+  if (ny >= 0) gb.addTri(A, B, C, uA, uB, uC, r, g, b, 0, 1, 0);
+  else gb.addTri(A, C, B, uA, uC, uB, r, g, b, 0, 1, 0);
+}
+
+/** Triangulated water polygon at height y (up-facing). */
+function addWaterPolygon(gb: GeoBuilder, p: number[], y: number): void {
+  const contour = [] as THREE.Vector2[];
+  for (let i = 0; i < p.length; i += 2) contour.push(new THREE.Vector2(p[i], p[i + 1]));
+  const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+  for (const t of tris) {
+    const A: number[] = [p[t[0] * 2], y, p[t[0] * 2 + 1]];
+    const B: number[] = [p[t[1] * 2], y, p[t[1] * 2 + 1]];
+    const C: number[] = [p[t[2] * 2], y, p[t[2] * 2 + 1]];
+    addUpTri(gb, A, B, C, [A[0] * 0.05, A[2] * 0.05], [B[0] * 0.05, B[2] * 0.05], [C[0] * 0.05, C[2] * 0.05], 1, 1, 1);
+  }
+}
+
+/** Grass / park polygon at y=0.02 with slight per-polygon colour variation. */
+function addGreenPolygon(gb: GeoBuilder, p: number[], seed: number): void {
+  const contour = [] as THREE.Vector2[];
+  for (let i = 0; i < p.length; i += 2) contour.push(new THREE.Vector2(p[i], p[i + 1]));
+  const tris = THREE.ShapeUtils.triangulateShape(contour, []);
+  const rnd = seededRandom(seed);
+  for (const t of tris) {
+    const A: number[] = [p[t[0] * 2], 0.025, p[t[0] * 2 + 1]];
+    const B: number[] = [p[t[1] * 2], 0.025, p[t[1] * 2 + 1]];
+    const C: number[] = [p[t[2] * 2], 0.025, p[t[2] * 2 + 1]];
+    const v = 0.82 + rnd() * 0.25;
+    addUpTri(gb, A, B, C, [A[0], A[2]], [B[0], B[2]], [C[0], C[2]], v, v * 1.02, v * 0.9);
+  }
+}
+
+export type { LightSpot, RoadPiece };
