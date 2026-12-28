@@ -78,7 +78,9 @@ src/main.ts         game loop, state, streaming, HUD wiring
 
 ## Tech
 
-Vite · TypeScript · three.js · vanilla HTML/CSS. No UI frameworks; `base: './'` so every asset resolves on GitHub Pages. Deployed automatically by `.github/workflows/deploy.yml` on every push to `main`.
+Vite · TypeScript · three.js · vanilla HTML/CSS. No UI frameworks; `base: './'` so every asset resolves on GitHub Pages.
+
+**Deployment:** the live site is served by GitHub Pages from the `gh-pages` branch (a static copy of `dist/` with `.nojekyll`). `.github/workflows/deploy.yml` builds and deploys `./dist` through GitHub Actions (`actions/upload-pages-artifact@v3` + `actions/deploy-pages@v4`) on every push to `main`; to use it, set **Settings → Pages → Source** to **GitHub Actions**.
 
 ## Credits & licence
 
