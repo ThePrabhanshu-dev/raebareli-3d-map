@@ -630,7 +630,7 @@ class Game {
     const right = inp.any('KeyD', 'ArrowRight');
     return {
       throttle: (up ? 1 : 0) - (down ? 1 : 0),
-      steer: Math.max(-1, Math.min(1, ((right ? 1 : 0) - (left ? 1 : 0)) * this.steerScale)),
+      steer: Math.max(-1, Math.min(1, ((left ? 1 : 0) - (right ? 1 : 0)) * this.steerScale)),
       handbrake: inp.isDown('Space'),
       nitro: inp.any('ShiftLeft', 'ShiftRight'),
     };
@@ -677,7 +677,7 @@ class Game {
       vehAirborne = v.airborne;
     } else {
       const f = (inp.any('KeyW', 'ArrowUp') ? 1 : 0) - (inp.any('KeyS', 'ArrowDown') ? 1 : 0);
-      const s = (inp.any('KeyD', 'ArrowRight') ? 1 : 0) - (inp.any('KeyA', 'ArrowLeft') ? 1 : 0);
+      const s = (inp.any('KeyA', 'ArrowLeft') ? 1 : 0) - (inp.any('KeyD', 'ArrowRight') ? 1 : 0);
       const jump = inp.wasPressed('Space');
       if (jump) this.audio.play('jump');
       this.player.update(dt, { forward: f, strafe: s, jump, sprint: inp.any('ShiftLeft', 'ShiftRight') }, camHeading, this.mgr.hash, this.landmarks);
