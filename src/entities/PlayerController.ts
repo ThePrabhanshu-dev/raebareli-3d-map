@@ -278,7 +278,7 @@ export class PlayerController {
       this.armR.rotation.x = -0.4 - swing * 1.95;
       this.armR.rotation.z = -0.05;
       this.foreR.rotation.x = -0.22 - swing * 0.2;
-      this.torso.rotation.y = (moving ? 0 : this.torso.rotation.y) - 0.32 * swing;
+      this.torso.rotation.y -= 0.32 * swing;
     }
   }
 

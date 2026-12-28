@@ -387,7 +387,7 @@ class Game {
     document.documentElement.style.setProperty('--app-w', `${w}px`);
     document.documentElement.style.setProperty('--app-h', `${h}px`);
     const rot = document.getElementById('rotate-hint');
-    if (rot && this.touch) rot.classList.toggle('hidden', !(this.touch.isTouchDevice && h > w));
+    if (rot) rot.classList.toggle('hidden', !(this.touch.isTouchDevice && h > w));
     if (w === this.resizeW && h === this.resizeH) return;
     this.resizeW = w; this.resizeH = h;
     this.rig.resize(w, h);
@@ -1002,16 +1002,18 @@ class Game {
     this.hud.setSpeed(kmh, gear, v ? v.spec.name : 'On foot', v ? v.nitro : 0, !!v && v.nitroActive, !!v);
     this.touch.setMode(!!v);
 
-    // floating prompt
+    // floating prompt (key name matches the control: keyboard F or the touch buttons ENTER / EXIT)
+    const touchUi = this.touch.isTouchDevice;
+    const tap = touchUi ? 'ENTER' : 'F';
     if (v) {
-      this.hud.setPrompt('<b>F</b> Exit vehicle');
+      this.hud.setPrompt(touchUi ? '<b>EXIT</b> Leave vehicle' : '<b>F</b> Exit vehicle');
     } else {
       let near: Vehicle | null = null, bestD = 4.2;
       for (const d of this.drivables) {
         const dd = Math.hypot(d.x - this.player.x, d.z - this.player.z);
         if (dd < bestD) { bestD = dd; near = d; }
       }
-      this.hud.setPrompt(near ? `<b>F</b> Drive ${near.spec.name}` : null);
+      this.hud.setPrompt(near ? `<b>${tap}</b> Drive ${near.spec.name}` : null);
     }
 
     // mission card

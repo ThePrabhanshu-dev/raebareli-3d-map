@@ -14,6 +14,7 @@ export class Input {
   private dragMoved = 0;
   private downT = 0;
   private downType = '';
+  private downButton = 0;
   private clicked = false;
   lastPointerX = 0;
   lastPointerY = 0;
@@ -47,6 +48,7 @@ export class Input {
       this.dragMoved = 0;
       this.downT = performance.now();
       this.downType = e.pointerType || 'mouse';
+      this.downButton = e.button;
       this.lastPointerX = e.clientX;
       this.lastPointerY = e.clientY;
     }
@@ -62,8 +64,8 @@ export class Input {
     this.lastPointerY = e.clientY;
   };
   private onPointerUp = () => {
-    // a quick mouse click on the canvas (no drag) is a punch on foot
-    if (this.dragging && this.downType === 'mouse' && this.dragMoved < 6 && performance.now() - this.downT < 400) {
+    // a quick left (primary) mouse click on the canvas without dragging is a punch on foot
+    if (this.dragging && this.downType === 'mouse' && this.downButton === 0 && this.dragMoved < 6 && performance.now() - this.downT < 400) {
       this.clicked = true;
     }
     this.dragging = false;

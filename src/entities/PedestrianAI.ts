@@ -25,10 +25,9 @@ interface Ped {
   active: boolean;
   downT: number;
   variant: number;
-  /** knocked-down state: slide velocity, total time and fall progress */
+  /** knocked-down state: slide velocity and fall progress */
   downVx: number;
   downVz: number;
-  downTotal: number;
   fall: number;
 }
 
@@ -91,7 +90,7 @@ export class PedestrianAI {
       mesh.matrixAutoUpdate = true;
       mesh.visible = false;
       scene.add(mesh);
-      this.peds.push({ mesh, x: 0, z: 0, yaw: 0, ax: 0, az: 0, bx: 0, bz: 0, speed: 1.3, phase: 0, active: false, downT: 0, variant, downVx: 0, downVz: 0, downTotal: 0, fall: 0 });
+      this.peds.push({ mesh, x: 0, z: 0, yaw: 0, ax: 0, az: 0, bx: 0, bz: 0, speed: 1.3, phase: 0, active: false, downT: 0, variant, downVx: 0, downVz: 0, fall: 0 });
     }
   }
 
@@ -132,7 +131,6 @@ export class PedestrianAI {
       ped.downT = 0;
       ped.fall = 0;
       ped.mesh.rotation.set(0, ped.yaw, 0);
-      ped.mesh.scale.set(1, 1, 1);
       ped.mesh.visible = true;
       return true;
     }
@@ -147,7 +145,6 @@ export class PedestrianAI {
     ped.yaw = Math.atan2(dx / l, dz / l);
     ped.active = false;
     ped.fall = 0;
-    ped.downTotal = lieTime;
     ped.downT = lieTime;
     ped.mesh.position.y = 0;
   }
