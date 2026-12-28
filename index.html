@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b0f17" />
+    <title>UP-33: Raebareli 1:1 — Real-Map 3D Open World</title>
+    <meta
+      name="description"
+      content="UP-33: Raebareli 1:1 — a GTA-style 3D open-world browser game built on the real OpenStreetMap street map of Raebareli, Uttar Pradesh. Map data © OpenStreetMap contributors (ODbL)."
+    />
+    <script type="module" crossorigin src="./assets/index-BfznnsZq.js"></script>
+    <link rel="stylesheet" crossorigin href="./assets/index-CduklpKZ.css">
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game-canvas"></canvas>
+
+      <!-- ===================== HUD ===================== -->
+      <div id="hud" class="hidden">
+        <div id="hud-tl">
+          <div id="street-pill">
+            <span id="street-name">Civil Lines</span>
+            <span id="street-sub">UP-33 · RAEBARELI 1:1</span>
+          </div>
+          <div id="zone-toast"></div>
+          <div id="mission-box">
+            <div id="mission-head"><span id="mission-title">Mission</span><span id="mission-reward"></span></div>
+            <div id="mission-obj">—</div>
+            <div id="mission-timer">0:00</div>
+          </div>
+        </div>
+
+        <div id="hud-tr">
+          <div id="time-badge"><span id="time-icon">☀</span><span id="time-name">Golden Hour</span></div>
+          <div id="wanted-row">
+            <span id="wanted-label">WANTED</span>
+            <span id="wanted-stars"></span>
+          </div>
+          <div id="cash-row"><span id="cash">₹500</span></div>
+        </div>
+
+        <div id="minimap-wrap">
+          <canvas id="minimap" width="220" height="220"></canvas>
+          <div id="minimap-n">N</div>
+          <div id="minimap-loc">RAEBARELI</div>
+        </div>
+
+        <div id="hud-br">
+          <div id="speedo">
+            <div id="speed-line"><span id="speed">0</span><span id="speed-unit">km/h</span></div>
+            <div id="speed-meta"><span id="gear">P</span><span id="veh-name">On foot</span></div>
+            <div id="nitro-wrap" title="Nitro"><div id="nitro-bar"></div><span id="nitro-label">NITRO</span></div>
+          </div>
+        </div>
+
+        <div id="cam-badge">CAM · CHASE</div>
+        <div id="prompt" class="hidden"></div>
+        <div id="toast" class="hidden"></div>
+        <div id="mission-banner" class="hidden"></div>
+      </div>
+
+      <!-- ===================== Debug overlay (P) ===================== -->
+      <pre id="debug" class="hidden"></pre>
+
+      <!-- ===================== Search overlay (G) ===================== -->
+      <div id="search-overlay" class="overlay hidden">
+        <div class="panel search-panel">
+          <div class="panel-head">
+            <h2>Search &amp; Teleport / Set GPS</h2>
+            <button id="search-close" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <input id="search-input" type="text" placeholder="Search any real street, chauraha, hospital, station…" autocomplete="off" spellcheck="false" />
+          <div id="search-hint">Type a street or landmark name, then press Enter to travel and set the A* GPS route.</div>
+          <div id="search-results"></div>
+        </div>
+      </div>
+
+      <!-- ===================== Pause / Quality menu (Esc) ===================== -->
+      <div id="pause" class="overlay hidden">
+        <div class="panel pause-panel">
+          <div class="panel-head">
+            <h2>UP-33 <span>PAUSED</span></h2>
+            <button id="pause-close" class="icon-btn" aria-label="Resume">✕</button>
+          </div>
+          <div class="pause-grid">
+            <section>
+              <h3>Graphics quality</h3>
+              <div id="quality-buttons" class="btn-row">
+                <button data-q="Auto" class="q-btn active">Auto</button>
+                <button data-q="High" class="q-btn">High</button>
+                <button data-q="Medium" class="q-btn">Medium</button>
+                <button data-q="Low" class="q-btn">Low</button>
+              </div>
+              <div id="quality-info" class="muted"></div>
+              <h3>World</h3>
+              <div class="btn-row">
+                <button id="btn-time" class="q-btn">Cycle Time of Day (T)</button>
+                <button id="btn-mute" class="q-btn">Mute Audio</button>
+              </div>
+              <h3>Mission</h3>
+              <div class="btn-row">
+                <button id="btn-restart-mission" class="q-btn">Restart Mission</button>
+                <button id="btn-skip-mission" class="q-btn">Next Mission</button>
+              </div>
+              <div id="pause-stats" class="muted"></div>
+            </section>
+            <section>
+              <h3>Controls</h3>
+              <table class="keys">
+                <tr><td>W A S D / Arrows</td><td>Move · Drive · Steer</td></tr>
+                <tr><td>Space</td><td>Jump · Handbrake drift</td></tr>
+                <tr><td>Shift</td><td>Sprint · Nitro</td></tr>
+                <tr><td>F or E</td><td>Enter / exit vehicle</td></tr>
+                <tr><td>H</td><td>Horn · Police siren</td></tr>
+                <tr><td>R</td><td>Flip / unstuck vehicle</td></tr>
+                <tr><td>V</td><td>Camera: Chase / Close / Hood / Orbit</td></tr>
+                <tr><td>T</td><td>Cycle time of day</td></tr>
+                <tr><td>G</td><td>Search &amp; Teleport / Set GPS</td></tr>
+                <tr><td>P</td><td>FPS debug overlay</td></tr>
+                <tr><td>Esc</td><td>Pause / quality menu</td></tr>
+                <tr><td>Mouse drag</td><td>Look around / orbit camera</td></tr>
+              </table>
+            </section>
+          </div>
+          <button id="btn-resume" class="play-btn small">RESUME</button>
+        </div>
+      </div>
+
+      <!-- ===================== Touch controls ===================== -->
+      <div id="touch" class="hidden">
+        <div id="touch-stick"><div id="touch-knob"></div></div>
+        <div id="touch-buttons">
+          <button class="tbtn" data-key="KeyF">F</button>
+          <button class="tbtn" data-key="Space">JUMP</button>
+          <button class="tbtn" data-key="ShiftLeft">NITRO</button>
+          <button class="tbtn" data-key="KeyV">CAM</button>
+          <button class="tbtn" data-key="KeyG">GPS</button>
+        </div>
+      </div>
+
+      <!-- ===================== Loading screen ===================== -->
+      <div id="loading">
+        <div class="load-card">
+          <div class="load-badge">उत्तर प्रदेश · UP-33</div>
+          <h1>UP-33<span>:</span> RAEBARELI <em>1:1</em></h1>
+          <p class="load-tag">A GTA-style 3D open world built street-by-street from real OpenStreetMap data — walk, ride and drive across Raebareli, Uttar Pradesh.</p>
+          <div class="load-bar"><div id="load-progress"></div></div>
+          <div id="load-status">Loading world…</div>
+          <div class="load-controls">
+            <div><b>WASD</b> move / drive</div>
+            <div><b>Space</b> jump / handbrake</div>
+            <div><b>Shift</b> sprint / nitro</div>
+            <div><b>F</b> enter / exit vehicle</div>
+            <div><b>H</b> horn / siren</div>
+            <div><b>R</b> flip vehicle</div>
+            <div><b>V</b> camera</div>
+            <div><b>T</b> time of day</div>
+            <div><b>G</b> search &amp; GPS</div>
+            <div><b>P</b> FPS overlay</div>
+            <div><b>Esc</b> pause &amp; quality</div>
+            <div><b>Drag</b> look / orbit</div>
+          </div>
+          <button id="play-btn" class="play-btn" disabled>LOADING…</button>
+          <div class="load-credit">Real map data © OpenStreetMap contributors (ODbL) · Not affiliated with Rockstar Games or GTA.</div>
+        </div>
+      </div>
+    </div>
+  </body>
+</html>
