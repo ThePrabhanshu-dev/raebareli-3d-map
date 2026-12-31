@@ -2,7 +2,8 @@
  * scripts/measure.mjs
  * Phase 0 / Phase 8 baseline: drives the real game in headless Chromium,
  * teleports to four real places on the High and Low tiers, and records FPS,
- * draw calls, triangles, loaded chunks and memory. Saves PNG screenshots.
+ * draw calls, triangles, loaded chunks, streaming time and memory. Saves PNG
+ * screenshots.
  *
  * Usage: node scripts/measure.mjs [url] [outDir]
  *   url    default http://127.0.0.1:5173/
@@ -14,10 +15,10 @@ import { chromium } from 'playwright-core';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { pathToFileURL } from 'node:url';
 
 const URL = process.argv[2] ?? 'http://127.0.0.1:5173/';
 const OUT = process.argv[3] ?? 'docs/baseline';
+const SETTLE_MS = Number(process.env.SETTLE_MS || 10000);
 fs.mkdirSync(OUT, { recursive: true });
 
 function findChrome() {
@@ -74,8 +75,11 @@ const places = await page.evaluate(() => {
 const results = [];
 for (const tier of ['High', 'Low']) {
   for (const place of places) {
-    // teleport to the nearest road node so we never stand inside a building
-    await page.evaluate(({ place, tier }) => {
+    // Teleport to the nearest road node so we never stand inside a building.
+    // Then watch the whole settle window frame by frame: streaming hitches
+    // (long frames), time until every wanted chunk is loaded, and the CPU time
+    // the chunk builder spent synchronously on the main thread.
+    const stream = await page.evaluate(async ({ place, tier, settleMs }) => {
       const g = window.__up33;
       g.quality.setMode(tier);
       g.applyQuality();
@@ -93,9 +97,47 @@ for (const tier of ['High', 'Low']) {
       g.player.teleport(tx, tz, yaw);
       g.rig.snap();
       if (typeof g.rig.resetUserLook === 'function') g.rig.resetUserLook();
-    }, { place, tier });
-    // let chunks stream and shaders compile
-    await page.waitForTimeout(10000);
+      g.mgr.resetBuildStats();
+      const dts = [];
+      // streaming is settled when no fetch is pending and every ready chunk is built
+      let msToSettled = -1;
+      let loadedAtAll = 0;
+      let wantedAtAll = 0;
+      const t0 = performance.now();
+      let last = t0;
+      await new Promise((resolve) => {
+        const loop = (t) => {
+          const dt = t - last;
+          last = t;
+          if (dt > 0 && dt < 2000) dts.push(dt);
+          const el = t - t0;
+          if (msToSettled < 0 && g.mgr.pendingCount === 0 && g.mgr.wantedCount > 0) {
+            msToSettled = Math.round(el);
+            loadedAtAll = g.mgr.active.size;
+            wantedAtAll = g.mgr.wantedCount;
+          }
+          if (el >= settleMs) resolve(); else requestAnimationFrame(loop);
+        };
+        requestAnimationFrame(loop);
+      });
+      const sorted = dts.slice().sort((a, b) => a - b);
+      const pct = (p) => (sorted.length ? +sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))].toFixed(1) : 0);
+      return {
+        settleMs,
+        streamFrames: dts.length,
+        streamP95FrameMs: pct(0.95),
+        streamMaxFrameMs: sorted.length ? +sorted[sorted.length - 1].toFixed(1) : 0,
+        streamLongFrames: dts.filter((d) => d > 100).length,
+        msToStreamSettled: msToSettled,
+        chunksLoadedAtSettled: loadedAtAll,
+        chunksWantedAtSettled: wantedAtAll,
+        chunksLoadedAfterSettle: g.mgr.active.size,
+        pendingAfterSettle: g.mgr.pendingCount,
+        chunkBuildCpuMsTotal: +g.mgr.buildMsTotal.toFixed(1),
+        chunkBuildCpuMsMax: +g.mgr.buildMsMax.toFixed(1),
+        chunkBuildCount: g.mgr.buildMsCount,
+      };
+    }, { place, tier, settleMs: SETTLE_MS });
     const stats = await page.evaluate(async () => {
       const g = window.__up33;
       const info = g.renderer.info;
@@ -115,18 +157,23 @@ for (const tier of ['High', 'Low']) {
       info.autoReset = true;
       const q = g.quality;
       // triangle split by chunk mesh type (walls, detail, roof props, terrain, roads ...)
+      // and how many of those triangles are actually visible in the current LOD set.
       const trisByMesh = {};
+      const visibleTrisByMesh = {};
       for (const ch of g.mgr.active.values()) {
         for (const o of ch.group.children) {
           if (!o.geometry) continue;
-          const k = String(o.name).replace(/_[-0-9]+\|[-0-9]+$/, '');
+          const k = String(o.name).replace(/_[-0-9]+\\|[-0-9]+$/, '');
           const g2 = o.geometry;
           const n = g2.index ? g2.index.count / 3 : (g2.attributes.position ? g2.attributes.position.count / 3 : 0);
-          trisByMesh[k] = (trisByMesh[k] || 0) + Math.round(n * (o.isInstancedMesh ? o.count : 1));
+          const total = Math.round(n * (o.isInstancedMesh ? o.count : 1));
+          trisByMesh[k] = (trisByMesh[k] || 0) + total;
+          if (o.visible) visibleTrisByMesh[k] = (visibleTrisByMesh[k] || 0) + total;
         }
       }
       return {
         trisByMesh,
+        visibleTrisByMesh,
         fps: +(frames / (ms / 1000)).toFixed(1),
         frameMs: +(ms / frames).toFixed(2),
         drawCallsPerFrame: Math.round(calls / frames),
@@ -144,7 +191,7 @@ for (const tier of ['High', 'Low']) {
     });
     const name = `${tier.toLowerCase()}-${place.id}.png`;
     await page.screenshot({ path: path.join(OUT, name) });
-    const row = { tier, place: place.id, label: place.label, screenshot: path.join(OUT, name).replace(/\\/g, '/'), ...stats };
+    const row = { tier, place: place.id, label: place.label, screenshot: path.join(OUT, name).replace(/\\/g, '/'), ...stream, ...stats };
     results.push(row);
     console.log(JSON.stringify(row));
   }

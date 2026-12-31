@@ -31,7 +31,7 @@ const SURVEY_DIR = resolve(ROOT, 'data_raw', 'survey');
 const OVERRIDES = resolve(ROOT, 'data_raw', 'overrides.json');
 const FACADE_DIR = resolve(ROOT, 'public', 'facades');
 const CHUNK_DIR = resolve(ROOT, 'public', 'world', 'chunks');
-const PORT = Number(process.env.PORT || 8787);
+const PORT = Number(process.env.SURVEY_PORT || 8787);
 
 const MIME = { '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
 
@@ -133,7 +133,7 @@ function draw(){ if(!img.naturalWidth)return; fit(); ctx.clearRect(0,0,cv.width,
   const ox=r.left-c.left, oy=r.top-c.top;
   corners.forEach((p,i)=>{ ctx.beginPath(); ctx.arc(ox+p.u*r.width, oy+p.v*r.height, 6, 0, 7); ctx.fillStyle=['#ffd23f','#37e6ff','#2ecc71','#ff4b4b'][i]; ctx.fill(); ctx.strokeStyle='#000'; ctx.stroke(); });
 }
-cv.addEventListener('click', e=>{ if(corners.length>=4) corners=[]; const r=img.getBoundingClientRect(); const u=(e.clientX-r.left)/r.width, v=(e.clientY-r.top)/r.height; if(u<0||u>1||v<0||v>1)return; corners.push({u,v}); draw(); });
+cv.addEventListener('click', e=>{ if(corners.length>=4) corners=[]; const r=img.getBoundingClientRect(); const u=(e.clientX-r.left)/r.width, v=(e.clientY-r.top)/r.height; if(u<0||u>1||v<0||v>1)return; corners.push({u,v}); window.__corners=corners; draw(); });
 $('near').onclick=async()=>{ const r=await fetch('/api/near?x='+$('px').value+'&z='+$('pz').value); const list=await r.json();
   $('blds').innerHTML=list.map(b=>'<div data-id="'+b.id+'">'+b.id+' · '+(b.n||b.t)+' · kind '+b.k+' · '+b.h+' m'+(b.o?' · Overture':'')+' · '+b.x+','+b.z+'</div>').join('');
   document.querySelectorAll('#blds div').forEach(d=>d.onclick=()=>{$('bid').value=d.dataset.id; showInfo(list.find(b=>String(b.id)===d.dataset.id));}); };
@@ -146,29 +146,28 @@ function solveH(src,dst){ const A=[],b=[]; for(let i=0;i<4;i++){ const[x,y]=src[
   const h=b.map((v,i)=>v/A[i][i]); return [...h,1]; }
 $('crop').onclick=()=>{ if(corners.length!==4){ msg('Click 4 corners first'); return; } if(!img.naturalWidth){ msg('No photo'); return; }
   const S=256, fc=$('fc'), fctx=fc.getContext('2d'); fctx.clearRect(0,0,S,S);
-  const r=img.getBoundingClientRect(); const src=corners.map(p=>[p.u*r.width, p.v*r.height]);
+  const r=img.getBoundingClientRect();   const src=corners.map(p=>[p.u*r.width, p.v*r.height]);
   const H=solveH(src,[[0,0],[S,0],[S,S],[0,S]]);
-  // draw image to offscreen at native size, then sample each output pixel via inverse mapping approximated by forward splat of source pixels
-  const tmp=document.createElement('canvas'); tmp.width=img.naturalWidth; tmp.height=img.naturalHeight; tmp.getContext('2d').drawImage(img,0,0);
+  // draw the photo at native size once, then sample each output pixel through the inverse homography
+  const tmp=document.createElement('canvas'); tmp.width=img.naturalWidth; tmp.height=img.naturalHeight;
+  const tctx=tmp.getContext('2d'); tctx.drawImage(img,0,0);
+  const srcData=tctx.getImageData(0,0,tmp.width,tmp.height).data;
   const sx=img.naturalWidth/r.width, sy=img.naturalHeight/r.height;
   const id=fctx.createImageData(S,S);
-  for(let y=0;y<S;y++) for(let x=0;x<S;x++){
-    // invert homography numerically: search source uv by solving H*[u,v,1]^T = w*[X,Y,1]
-    // use adjugate inverse
-    const w=H[6]*x+H[7]*y+H[0]*0+1; // placeholder, replaced by explicit inverse below
-  }
-  // explicit 3x3 inverse
+  // explicit 3x3 inverse of H (maps output pixel -> source photo pixel)
   const h11=H[0],h12=H[1],h13=H[2],h21=H[3],h22=H[4],h23=H[5],h31=H[6],h32=H[7],h33=H[8];
   const det=h11*(h22*h33-h23*h32)-h12*(h21*h33-h23*h31)+h13*(h21*h32-h22*h31);
+  if(Math.abs(det)<1e-9){ msg('Corners are degenerate — click 4 distinct corners'); return; }
   for(let y=0;y<S;y++) for(let x=0;x<S;x++){
     const X=x, Y=y;
     const a=( (h22*h33-h23*h32)*X + (h13*h32-h12*h33)*Y + (h12*h23-h13*h22) )/det;
     const b=( (h23*h31-h21*h33)*X + (h11*h33-h13*h31)*Y + (h13*h21-h11*h23) )/det;
     const c=( (h21*h32-h22*h31)*X + (h12*h31-h11*h32)*Y + (h11*h22-h12*h21) )/det;
-    const u=a/c, v=b/c; const px=u*sx, py=v*sy;
+    if(Math.abs(c)<1e-9) continue;
+    const u=a/c, v=b/c; const px=Math.floor(u*sx), py=Math.floor(v*sy);
     if(px<0||py<0||px>=tmp.width||py>=tmp.height)continue;
-    const d=tmp.getContext('2d').getImageData(Math.floor(px),Math.floor(py),1,1).data; const o=(y*S+x)*4;
-    id.data[o]=d[0]; id.data[o+1]=d[1]; id.data[o+2]=d[2]; id.data[o+3]=255;
+    const si=(py*tmp.width+px)*4; const o=(y*S+x)*4;
+    id.data[o]=srcData[si]; id.data[o+1]=srcData[si+1]; id.data[o+2]=srcData[si+2]; id.data[o+3]=255;
   }
   fctx.putImageData(id,0,0);
   $('out').src=fc.toDataURL('image/jpeg',0.85); msg('Facade texture ready ('+S+'x'+S+'). Click Save override to write it.');

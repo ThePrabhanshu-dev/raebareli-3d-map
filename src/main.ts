@@ -34,6 +34,7 @@ import { Hud, type SearchEntry } from './ui/Hud';
 import { Minimap } from './ui/Minimap';
 import { TouchControls } from './ui/TouchControls';
 import { CorrectionMode } from './ui/CorrectionMode';
+import { WorldMap } from './ui/WorldMap';
 
 const STEP = 1 / 60; // fixed physics step
 const BASE = import.meta.env.BASE_URL || './';
@@ -57,6 +58,7 @@ class Game {
   private minimap!: Minimap;
   private touch!: TouchControls;
   private correction!: CorrectionMode;
+  private worldMap!: WorldMap;
 
   // world
   private manifest!: Manifest;
@@ -149,7 +151,6 @@ class Game {
     };
     this.hud.applyLookSettings();
     this.touch = new TouchControls(this.input);
-    this.correction = new CorrectionMode(this.rig.camera, this.mgr, document.getElementById('game-canvas') as HTMLCanvasElement, (m) => this.hud.toast(m, 2200));
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
 
     this.dayNight = new DayNightCycle(this.scene, this.renderer, this.mats);
@@ -227,6 +228,18 @@ class Game {
     ]);
     this.nav = new NavGraph(this.graphData);
     this.buildSearchIndex();
+
+    // correction mode needs the chunk manager, which is created above
+    this.correction = new CorrectionMode(this.rig.camera, this.mgr, document.getElementById('game-canvas') as HTMLCanvasElement, (m) => this.hud.toast(m, 2200));
+    // full Raebareli map: opens from the minimap or M, click to pin a destination
+    this.worldMap = new WorldMap(this.manifest, this.graphData, {
+      onPin: (x, z, label) => {
+        this.setGpsTarget(x, z, label);
+        const d = this.gps.lengthM;
+        this.hud.toast(`Pin set: ${label} · A* GPS route ${d > 900 ? (d / 1000).toFixed(2) + ' km' : Math.round(d) + ' m'}`, 3200);
+      },
+    });
+    this.hud.minimapElement.addEventListener('click', () => this.toggleMap());
 
     this.player = new PlayerController(this.scene);
     this.player.onLand = (impact) => { if (impact > 6) this.audio.play('land'); };
@@ -442,7 +455,7 @@ class Game {
     this.renderer.setPixelRatio(q.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.mgr.setRadius(q.windowRadius);
-    this.mgr.setDetailDistance(q.tier === 'High' ? 330 : q.tier === 'Medium' ? 260 : 150);
+    this.mgr.setDetailDistance(q.tier === 'High' ? 280 : q.tier === 'Medium' ? 210 : 140);
     setFacadeQuality(this.quality);
     this.dayNight.configureShadow(q.shadows, q.shadowSize, q.tier === 'High' ? 108 : 74);
     this.dayNight.configureQuality({
@@ -488,6 +501,23 @@ class Game {
     for (const d of this.drivables) apply(d);
     if (this.traffic) for (const c of this.traffic.cars) if (c.active) apply(c.v);
     if (this.police) for (const u of this.police.units) if (u.active) apply(u.v);
+  }
+
+  private mapState(): { px: number; pz: number; yaw: number; gps: number[]; target: { x: number; z: number; label: string } | null } {
+    const v = this.driving;
+    return {
+      px: v ? v.x : this.player.x,
+      pz: v ? v.z : this.player.z,
+      yaw: v ? v.yaw : this.player.yaw,
+      gps: this.gps.points,
+      target: this.gpsTarget,
+    };
+  }
+
+  private toggleMap(): void {
+    if (!this.running || this.paused) return;
+    this.worldMap.toggle(this.mapState());
+    this.audio.play('click');
   }
 
   private cycleTime(): void {
@@ -1005,10 +1035,14 @@ class Game {
       if (this.input.wasPressed('Escape')) this.hud.closeSearch();
     } else if (this.hud.isHelpOpen()) {
       if (this.input.wasPressed('Escape') || this.input.wasPressed('F1') || this.input.wasPressed('Slash')) this.hud.closeHelp();
+    } else if (this.worldMap.isOpen) {
+      if (this.input.wasPressed('Escape') || this.input.wasPressed('KeyM')) this.worldMap.close();
     } else if (this.input.wasPressed('Escape')) {
       this.setPaused(!this.paused);
+    } else if (this.input.wasPressed('KeyM')) {
+      this.toggleMap();
     }
-    const uiModal = this.paused || this.hud.isHelpOpen();
+    const uiModal = this.paused || this.hud.isHelpOpen() || this.worldMap.isOpen;
     if (!uiModal) {
       this.handleActionKeys();
     }
@@ -1070,8 +1104,8 @@ class Game {
     const px = v ? v.x : this.player.x;
     const pz = v ? v.z : this.player.z;
 
-    // streaming (budgeted per frame)
-    this.mgr.update(px, pz, 4.0);
+    // streaming (budgeted per frame: expensive chunk builds stop for this frame)
+    this.mgr.update(px, pz, 7.0);
     // the station platform + parked train are built as soon as the real rail chunks are active
     if (!this.landmarks.trainBuilt) this.landmarks.placeStationAndTrain(this.mgr);
 
@@ -1273,6 +1307,7 @@ class Game {
       traffic: trafficList,
       viewRadius: 150,
     }, _now / 1000);
+    if (this.worldMap.isOpen) this.worldMap.render(this.mapState());
 
     // debug overlay
     if (this.debugOn) {

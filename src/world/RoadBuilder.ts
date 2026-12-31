@@ -60,7 +60,7 @@ export interface RoadBuildResult {
   potholes: Pothole[];
 }
 
-const POTHOLE_RING = 8;
+const POTHOLE_RING = 6;
 /** [scale, y offset above the road, r, g, b] layers from the ragged lip to the dark core */
 const POTHOLE_LAYERS: [number, number, number, number, number][] = [
   [1, 0.002, 0.2, 0.19, 0.18],
@@ -219,7 +219,7 @@ function addVerticalStrip(
   }
 }
 
-const DISC_SEGS = 18;
+const DISC_SEGS = 12;
 /** Circular asphalt pad for junctions; UVs stay in the unpainted band of the road texture. */
 function addJunctionPad(road: GeoBuilder, x: number, z: number, y: number, radius: number): void {
   const c: [number, number] = [0.28, 0.5]; // centre of the paint-free band (u 0.07..0.49)
@@ -372,15 +372,15 @@ function addOilStains(gb: GeoBuilder, pc: PieceCtx): void {
 function addTyreSkids(gb: GeoBuilder, pc: PieceCtx): void {
   if (pc.total < 26) return;
   const rnd = seededRandom((Math.imul(pc.piece.id | 0, 22695477) ^ 0xabcd) >>> 0);
-  if (rnd() > 0.75) return;
-  const streaks = rnd() < 0.45 ? 2 : 1;
+  if (rnd() > 0.55) return;
+  const streaks = rnd() < 0.35 ? 2 : 1;
   for (let k = 0; k < streaks; k++) {
     const len = 7 + rnd() * 14;
     const s0 = 4 + rnd() * Math.max(1, pc.total - len - 8);
     const latBase = (rnd() < 0.5 ? -1 : 1) * pc.hw * (0.32 + rnd() * 0.16);
     const amp = 0.35 + rnd() * 0.7;
     const w = 0.2 + rnd() * 0.16;
-    const steps = 7;
+    const steps = 5;
     for (let i = 0; i < steps; i++) {
       const t0 = i / steps, t1 = (i + 1) / steps;
       const A = sampleAt(pc.pts, pc.nrm, pc.cum, s0 + len * t0);
@@ -454,7 +454,7 @@ function addSpeedBreaker(gb: GeoBuilder, pc: PieceCtx, sCenter: number): void {
   ];
   const hw = pc.hw;
   const c = sampleAt(pc.pts, pc.nrm, pc.cum, sCenter);
-  const cell = 0.9;
+  const cell = 1.4;
   const cells = Math.max(2, Math.round((2 * hw) / cell));
   const at = (lat: number, off: number, h: number): number[] => [
     c.x + c.nx * lat + c.tx * off,
@@ -505,8 +505,9 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
 
     if (isMotor) {
       addRibbon(road, pts, nrm, cum, -hw, hw, 0.05, [1, 1, 1], 'road');
-      // sidewalks + curbs
-      const hasSidewalk = SIDEWALK_ROADS.has(piece.h) && piece.w >= 4.5;
+      // sidewalks + curbs (built main roads only: residential lanes stay plain,
+      // as most lanes in Raebareli have no raised kerb)
+      const hasSidewalk = SIDEWALK_ROADS.has(piece.h) && piece.w >= 4.5 && piece.h !== 'residential' && piece.h !== 'unclassified';
       if (hasSidewalk) {
         const sw = 1.9;
         const cTop: [number, number, number] = [0.88, 0.86, 0.82];

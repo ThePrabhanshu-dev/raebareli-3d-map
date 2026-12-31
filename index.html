@@ -38,7 +38,7 @@
           <div id="cash-row"><span id="cash">₹500</span></div>
         </div>
 
-        <div id="minimap-wrap">
+        <div id="minimap-wrap" title="Open the full Raebareli map (M)">
           <canvas id="minimap" width="220" height="220"></canvas>
           <div id="minimap-n">N</div>
           <div id="minimap-loc">RAEBARELI</div>
@@ -71,6 +71,30 @@
           <input id="search-input" type="text" placeholder="Search any real street, chauraha, hospital, station…" autocomplete="off" spellcheck="false" />
           <div id="search-hint">Type a street or landmark name, then press Enter to travel and set the A* GPS route.</div>
           <div id="search-results"></div>
+        </div>
+      </div>
+
+      <!-- ===================== Full map (click the minimap or press M) ===================== -->
+      <div id="world-map" class="overlay hidden">
+        <div class="panel map-panel">
+          <div class="panel-head">
+            <h2>Raebareli Map <span>FULL MAP</span></h2>
+            <button id="map-close" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <div id="map-wrap">
+            <canvas id="map-canvas"></canvas>
+            <div id="map-legend">Click the map to drop a pin and set the A* GPS route. Drag to pan, wheel or +/− to zoom.</div>
+            <div id="map-zoom">
+              <button id="map-zoom-in" class="q-btn" aria-label="Zoom in">+</button>
+              <button id="map-zoom-out" class="q-btn" aria-label="Zoom out">−</button>
+              <button id="map-home" class="q-btn">🏠 Shukla House</button>
+            </div>
+          </div>
+          <div class="map-foot">
+            <span id="map-info">Click the map to set a destination.</span>
+            <span id="map-pin" class="muted">No pin yet.</span>
+            <button id="map-gps" class="q-btn">Set GPS to pin</button>
+          </div>
         </div>
       </div>
 
@@ -116,6 +140,7 @@
                 <tr><td>V</td><td>Camera: Chase / Close / Hood / Orbit</td></tr>
                 <tr><td>T</td><td>Cycle time of day</td></tr>
                 <tr><td>G</td><td>Search &amp; Teleport / Set GPS</td></tr>
+                <tr><td>M / click minimap</td><td>Full map · pin a destination</td></tr>
                 <tr><td>P</td><td>FPS debug overlay</td></tr>
                 <tr><td>Esc</td><td>Pause / quality menu</td></tr>
                 <tr><td>Mouse drag</td><td>Look around / orbit camera</td></tr>
@@ -172,6 +197,7 @@
                 <tr><td>Mouse drag</td><td>Look around. On foot the camera only turns when you drag</td></tr>
                 <tr><td>T</td><td>Cycle time of day</td></tr>
                 <tr><td>G</td><td>Search, teleport and set the A* GPS route</td></tr>
+                <tr><td>M / click minimap</td><td>Full Raebareli map · click to pin a destination</td></tr>
                 <tr><td>Y</td><td>Rain on / off</td></tr>
                 <tr><td>P</td><td>FPS and debug overlay</td></tr>
                 <tr><td>F1 or /</td><td>This help screen</td></tr>
@@ -259,6 +285,7 @@
             <div><b>V</b> camera</div>
             <div><b>T</b> time of day</div>
             <div><b>G</b> search &amp; GPS</div>
+            <div><b>M</b> full map &amp; pin</div>
             <div><b>P</b> FPS overlay</div>
             <div><b>C</b> building correction</div>
             <div><b>Esc</b> pause &amp; quality</div>

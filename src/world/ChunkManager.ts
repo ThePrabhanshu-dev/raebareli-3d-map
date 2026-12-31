@@ -99,9 +99,20 @@ export class ChunkManager {
   private readyList: string[] = [];
   private wanted = new Set<string>();
   private activeFetches = 0;
-  private maxFetches = 6;
+  private maxFetches = 8;
   private builtTotal = 0;
   private destroyed = false;
+  /** diagnostics: synchronous CPU time spent in buildChunk() (ms) */
+  buildMsTotal = 0;
+  buildMsMax = 0;
+  buildMsCount = 0;
+  lastBuildMs = 0;
+
+  resetBuildStats(): void {
+    this.buildMsTotal = 0;
+    this.buildMsMax = 0;
+    this.buildMsCount = 0;
+  }
 
   constructor(scene: THREE.Scene, manifest: Manifest, mats: Materials, base: string) {
     this.scene = scene;
@@ -257,6 +268,9 @@ export class ChunkManager {
     this.readyList.sort((a, b) => dist(a) - dist(b));
     const t0 = performance.now();
     let built = 0;
+    // Adaptive: build up to 2 cheap (empty / small) chunks per frame, but stop
+    // right after any chunk that used the whole time budget so an expensive
+    // build never stacks a second one into the same frame.
     while (this.readyList.length > 0 && built < 2) {
       const key = this.readyList[0];
       const d = dist(key);
@@ -271,7 +285,7 @@ export class ChunkManager {
       if (!data) continue;
       this.buildChunk(key, data);
       built++;
-      if (performance.now() - t0 > budgetMs) break;
+      if (built >= 1 && performance.now() - t0 > budgetMs) break;
     }
   }
 
@@ -495,7 +509,10 @@ export class ChunkManager {
     const activeChunk: ActiveChunk = { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws, ownedTextures, lodDetail };
     this.active.set(key, activeChunk);
     this.builtTotal++;
-    void t0;
+    this.lastBuildMs = performance.now() - t0;
+    this.buildMsTotal += this.lastBuildMs;
+    if (this.lastBuildMs > this.buildMsMax) this.buildMsMax = this.lastBuildMs;
+    this.buildMsCount++;
     this.onChunkBuilt?.(key, activeChunk);
 
     // colliders for buildings

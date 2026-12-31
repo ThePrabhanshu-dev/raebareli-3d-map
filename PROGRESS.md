@@ -111,13 +111,19 @@ multi-touch, a physical gamepad, and pointer lock on a real browser window (head
   http://127.0.0.1:8787/): lists photos in `data_raw/survey/`, lists buildings near a
   world x/z, click the 4 facade corners (TL→TR→BR→BL), straightens the quad to a 256 px
   facade texture (`public/facades/f_<id>.jpg`), floors / height / kind / colour / shop,
-  saves to `data_raw/overrides.json`. Re-run `npm run bake` to apply. **Not tested with a
-  real photo yet — `data_raw/survey/` is empty.**
+  saves to `data_raw/overrides.json`. Re-run `npm run bake` to apply. Tested in a visible
+  browser with a synthetic test photo (13 buildings near the house listed, 4 corners,
+  crop 256×256, save wrote `data_raw/overrides.json` + `public/facades/f_<id>.jpg`; test
+  files removed afterwards). **Not tested with a real survey photo yet — `data_raw/survey/` is empty.**
+  Fixed: the server ignored `PORT` collisions (now `SURVEY_PORT`, default 8787); the crop
+  no longer reads one pixel at a time from the canvas (samples one ImageData copy).
 - [x] **In-game correction mode** (key **C**, `src/ui/CorrectionMode.ts`): click a building
   in view, edit floors / height / kind / colour / shop name, stage edits, export
-  `overrides.json` (drop it at `data_raw/overrides.json` and run `npm run bake`). Its
-  panel and key are wired; **not clicked through by hand in a visible browser** (headless
-  only, preview tab is hidden).
+  `overrides.json` (drop it at `data_raw/overrides.json` and run `npm run bake`). Tested
+  in a visible browser: C opens the panel, a click picked building 1663786342, the export
+  downloaded `overrides.json` with `{ buildings: { "1663786342": { floors: 3, color:
+  "#d9c7a8", shop: "Test Shop", h: 7.1 } } }`. Fixed: it was constructed before
+  `ChunkManager` existed, so clicking threw on `mgr.active`.
 - [x] **Railway crossings**: rails stay grade-separated strips over roads (no new geometry);
   level-crossing nodes are listed in MAP_GAPS.md. Bridge piers/railings from Phase 1 remain.
 
@@ -136,8 +142,8 @@ multi-touch, a physical gamepad, and pointer lock on a real browser window (head
 
 Note: headless FPS is noisy (the Low tier dropped while a gzip job ran in parallel).
 High tier now draws about 2× the triangles of the Phase 0 baseline (59k buildings vs 2.6k)
-and FPS is similar or lower; chunk build blocks frames while streaming (2 chunks/frame).
-Still open for Phase 8: cut High-tier triangles (walls 125–200k, detail 40–70k, roof props).
+and FPS is similar or lower; chunk build blocks frames while streaming. A first pass of
+Phase 8 work is recorded at the end of this file (`docs/perf_before/`, `docs/perf_after/`).
 
 Load size (gzipped, production `dist/`):
 - HTML + entry JS + CSS: **319 KB**
@@ -149,6 +155,46 @@ Caveat: the Phase 0 baseline "Sai River bridge" point (-422, -1378) is **not** t
 bridge. The real Sai crossing on the trunk road is at about **(-2220, -473)** (chunk
 `c_-9_-2.json`). `scripts/measure.mjs` now uses that point, so the Phase 0 bridge numbers
 are at a different place and are not directly comparable.
+
+## Phase 8 — Performance, QA fixes and full map (part 1 done)
+
+- **Full Raebareli map** (`src/ui/WorldMap.ts`, opens on minimap click or **M**): draws the
+  whole 74,592-edge road graph with the main roads highlighted, railway station, the
+  player arrow, the A* GPS route and **Prabhanshu Shukla's House · Civil Lines** with a
+  gold house marker. Click the map to drop a pin and set the A* GPS route immediately
+  (Drag = pan, wheel or +/− = zoom, "🏠 Shukla House" button = zoom to the house and set
+  the route home, Esc/M = close, "Set GPS to pin" re-sends the route). The game pauses
+  while the map is open. Checked in headless Chromium: minimap click opened the map, a
+  map click set a pin at (450, 368), produced a 41-point / 762 m route and a toast; the
+  house button set a 55 m route to (62, -14.55); M closed it.
+- **Correction mode and survey tool** checked in a visible browser (see Phase 2 notes):
+  both work, including a downloaded `overrides.json` and a saved override with facade.
+- **High-tier triangle cuts** (`docs/perf_before/phase0.json` → `docs/perf_after/phase0.json`,
+  same machine Intel UHD, headless, 10 s settle, `scripts/measure.mjs`):
+  - `BuildingBuilder`: walls without balconies use one quad per edge instead of one per
+    storey; Overture (`simple`) buildings skip the parapet inner face, use 4.8 m tin-roof
+    panels, wider window spacing and fewer shop signs; facade detail distance is High
+    280 m / Medium 210 m / Low 140 m.
+  - `RoadBuilder`: raised sidewalks + kerbs only on main roads (residential/unclassified
+    lanes stay plain), smaller pothole rings (6 points), 12-segment junction pads, fewer
+    tyre skids, wider speed-breaker cells.
+  - Result (High tier, chunk triangles built / visible in LOD / rendered per frame):
+    home 362,707 → 225,641 (−38%) / 294,391 → 167,267 (−43%) / 1.28 M → 0.96 M (−25%);
+    station 337,280 → 207,656 (−38%) / 288,780 → 161,674 / 1.17 M → 0.88 M (−25%);
+    chauraha 290,813 → 181,491 (−38%) / 248,369 → 142,883 / 1.18 M → 0.96 M (−18%);
+    bridge 153,699 → 107,055 (−30%) / 121,441 → 76,449 / 0.45 M → 0.39 M (−13%).
+    Low tier chunks are 8–35% smaller too.
+- **Streaming hitches**: `ChunkManager.buildReady` now stops after a chunk that used the
+  7 ms frame budget (up to 2 cheap/empty chunks per frame, never a second expensive one),
+  fetch concurrency 6 → 8, and `ChunkManager` records build CPU time (`buildMsTotal`,
+  `buildMsMax`). Measured chunk-build CPU: High home first chunk 149 → 25 ms max; chauraha
+  25 chunks 378 ms → 190–335 ms total, max per chunk 29 → 13–19 ms; bridge 189 → 87–215 ms.
+  Settle-time and FPS numbers are noisy across runs: High FPS stayed about 11–13, Low rose
+  from 38–52 to 40–57 in two of three runs; one High-station FPS sample was a 1.2 FPS
+  outlier (max frame 132 ms), so no FPS speed-up is claimed on High.
+- Still open for Phase 8: High tier is still about 1 M rendered triangles/frame on this GPU;
+  wall geometry, prop instance rebuilds (`PropsField.update`) and shadow/post passes are
+  the next targets; FPS on `docs/after`-class hardware remains below real-time.
 
 ## Phase 3 — Houses and streets (NOT STARTED)
 ## Phase 4 — Real people (NOT STARTED; modelled characters need licensed GLBs or generated rigs)

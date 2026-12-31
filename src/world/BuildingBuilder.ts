@@ -353,6 +353,12 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   for (let ei = 0; ei < edges.length; ei++) {
     const e = edges[ei];
     const ops = openings[ei];
+    // No balcony openings on this edge: one wall quad for the whole height.
+    // (The stucco texture repeats in world metres, so the bands are invisible.)
+    if (ops.length === 0) {
+      edgeQuad(wall, e, baseY, 0, e.L, 0, h, 0, wr, wg, wb);
+      continue;
+    }
     for (let bi = 0; bi < bands.length; bi++) {
       const band = bands[bi];
       const bandOps = ops.filter((o) => o.band === bi).sort((a, b) => a.t0 - b.t0);
@@ -523,7 +529,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
   // ---- ground floor --------------------------------------------------------
   if (kind === 1) {
     // commercial: shop bays with rolling shutters, awnings and signboards
-    const bays = Math.max(1, Math.floor(L / (simple ? 3.8 : 3.2)));
+    const bays = Math.max(1, Math.floor(L / (simple ? 4.6 : 3.2)));
     const step = L / bays;
     for (let k = 0; k < bays; k++) {
       const tc = step * (k + 0.5);
@@ -535,7 +541,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       // striped awning
       if (rich) addAwning(detail, e, baseY, tc, Math.min(bw + 0.4, step * 0.95), rnd() < 0.5 ? ATLAS.AWNING0 : ATLAS.AWNING1, 0.95, 0.95, 0.95);
       // signboard with Hindi + English text
-      if (rnd() < (simple ? 0.4 : 0.72)) {
+      if (rnd() < (simple ? 0.3 : 0.72)) {
         const signCell = ATLAS.SIGNS[Math.floor(rnd() * ATLAS.SIGNS.length)];
         edgePanel(detail, e, baseY, tc, Math.min(bw + 0.5, step * 0.98), 2.72, 3.62, signCell, 1, 1, 1, 0.07);
       }
@@ -583,7 +589,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       }
       continue;
     }
-    const count = Math.floor(L / (simple ? (kind === 1 ? 4.0 : 3.6) : (kind === 1 ? 3.4 : 2.9)));
+    const count = Math.floor(L / (simple ? (kind === 1 ? 5.0 : 4.6) : (kind === 1 ? 3.4 : 2.9)));
     if (count < 1) continue;
     const step = L / count;
     for (let k = 0; k < count; k++) {
@@ -790,15 +796,17 @@ function addParapetRing(ctx: Ctx, edges: Edge[], baseY: number): void {
       [(e.perim) / UV_TILE, (baseY + H) / UV_TILE], [(e.perim + e.L) / UV_TILE, (baseY + H) / UV_TILE],
       [(e.perim + e.L) / UV_TILE, (baseY + H) / UV_TILE], [(e.perim) / UV_TILE, (baseY + H) / UV_TILE],
       0.88, 0.86, 0.82, 0, 1, 0);
-    // inner face
-    const i0 = edgePoint(e, ctx.baseY, 0, baseY, inner);
-    const i1 = edgePoint(e, ctx.baseY, e.L, baseY, inner);
-    const i2 = edgePoint(e, ctx.baseY, e.L, baseY + H, inner);
-    const i3 = edgePoint(e, ctx.baseY, 0, baseY + H, inner);
-    addQuadOriented(wall, i0, i1, i2, i3,
-      [(e.perim) / UV_TILE, baseY / UV_TILE], [(e.perim + e.L) / UV_TILE, baseY / UV_TILE],
-      [(e.perim + e.L) / UV_TILE, (baseY + H) / UV_TILE], [(e.perim) / UV_TILE, (baseY + H) / UV_TILE],
-      pc * 0.86, pcg * 0.86, pcb * 0.86, -e.nX, 0, -e.nZ);
+    // inner face (detailed buildings only: it is rarely seen on Overture footprints)
+    if (!ctx.simple) {
+      const i0 = edgePoint(e, ctx.baseY, 0, baseY, inner);
+      const i1 = edgePoint(e, ctx.baseY, e.L, baseY, inner);
+      const i2 = edgePoint(e, ctx.baseY, e.L, baseY + H, inner);
+      const i3 = edgePoint(e, ctx.baseY, 0, baseY + H, inner);
+      addQuadOriented(wall, i0, i1, i2, i3,
+        [(e.perim) / UV_TILE, baseY / UV_TILE], [(e.perim + e.L) / UV_TILE, baseY / UV_TILE],
+        [(e.perim + e.L) / UV_TILE, (baseY + H) / UV_TILE], [(e.perim) / UV_TILE, (baseY + H) / UV_TILE],
+        pc * 0.86, pcg * 0.86, pcb * 0.86, -e.nX, 0, -e.nZ);
+    }
   }
 }
 
@@ -813,7 +821,7 @@ function addTinRoof(ctx: Ctx, minX: number, maxX: number, minZ: number, maxZ: nu
   const ov = 0.3;          // eave overhang
   const rise = Math.max(0.55, Math.min(1.9, (alongX ? spanZ : spanX) * 0.17));
   const ridgeY = h + rise;
-  const seg = 2.4;        // corrugation panel length
+  const seg = ctx.simple ? 4.8 : 2.4; // corrugation panel length (cheap for Overture footprints)
 
   const tintR = 0.92, tintG = 0.88, tintB = 0.82;
   const cell = ATLAS.TIN_ROOF;
