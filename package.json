@@ -12,12 +12,18 @@
     "typecheck": "tsc --noEmit",
     "fetch:osm": "node scripts/fetch_osm.mjs",
     "bake": "node scripts/bake_chunks.mjs",
-    "data": "npm run fetch:osm && npm run bake"
+    "bake:ground": "node scripts/bake_ground_atlas.mjs",
+    "copy:decoders": "node scripts/copy_decoders.mjs",
+    "compress:models": "node scripts/compress_models.mjs",
+    "verify:models": "node scripts/verify_models.mjs",
+    "assets": "npm run copy:decoders && npm run compress:models",
+    "data": "npm run fetch:osm && npm run bake && npm run bake:ground"
   },
   "dependencies": {
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@gltf-transform/cli": "^4.5.1",
     "@types/three": "^0.188.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"

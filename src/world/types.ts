@@ -84,6 +84,10 @@ export interface ChunkData {
   terrain?: number[];
   terrainN?: number;
   terrainStep?: number;
+  /** optional orthorectified ground/satellite atlas for this chunk (relative to the world base) */
+  ground?: string;
+  /** resolution of the ground atlas in pixels */
+  groundSize?: number;
 }
 
 export interface StreetInfo {

@@ -8,6 +8,9 @@
  *   - footpaths / pedestrian streets as concrete ribbons
  *   - potholes: ragged dark decals merged into the concrete mesh (deterministic
  *     per road piece, no extra draw call) and returned as {x,z,r} for gameplay
+ *   - projected road decals (also merged into the concrete mesh, no extra draw call):
+ *     repaired asphalt patches, oil stains, tyre skids, kerb dirt, zebra crossings
+ *     and raised rumble strips (speed breakers) with real height
  * Also returns RoadSegments (for TrafficAI / PedestrianAI / street names) and
  * street-light spots for the global instanced light field.
  */
@@ -64,6 +67,18 @@ const POTHOLE_LAYERS: [number, number, number, number, number][] = [
   [0.66, 0.005, 0.075, 0.075, 0.08],
   [0.34, 0.008, 0.018, 0.018, 0.022],
 ];
+
+/**
+ * Height (above the road ribbon) of every decal layer. Small gaps between the
+ * layers keep them from z-fighting with each other or with the potholes.
+ */
+const DECAL_Y = {
+  patch: 0.01,
+  oil: 0.014,
+  skid: 0.02,
+  dirt: 0.026,
+  zebra: 0.03,
+};
 
 /** Up-facing triangle fan from a centre point to a closed ring of [x,z] points. */
 function potholeFan(gb: GeoBuilder, cx: number, cz: number, y: number, ring: number[][], r: number, g: number, b: number): void {
@@ -223,11 +238,257 @@ function boxYaw(dx: number, dz: number): number {
   return Math.atan2(-dz, dx);
 }
 
+/* ------------------------------------------------------------------ *
+ *  Road decals
+ * ------------------------------------------------------------------ */
+
+/** Per-piece state kept for the decal pass. */
+interface PieceCtx {
+  piece: RoadPiece;
+  pts: Vec3[];
+  nrm: Float32Array;
+  cum: number[];
+  total: number;
+  hw: number;
+  isMotor: boolean;
+  /** junction keys of the first / last vertex (used to place crossings) */
+  key0: string;
+  key1: string;
+}
+
+/** Metric UV for a world position (matches the concrete texture density). */
+function muv(p: readonly number[]): [number, number] {
+  return [p[0] * 0.4, p[2] * 0.4];
+}
+
+/**
+ * Add an up-facing quad, flipping the winding when needed so the normal
+ * points up (+y). Keeps every decal independent of the source winding.
+ */
+function upQuad(
+  gb: GeoBuilder,
+  a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[],
+  r: number, g: number, bl: number,
+): void {
+  const ux = b[0] - a[0], uz = b[2] - a[2];
+  const vx = d[0] - a[0], vz = d[2] - a[2];
+  const ny = uz * vx - ux * vz; // cross(b-a, d-a).y
+  if (ny >= 0) gb.addQuad(a, b, c, d, muv(a), muv(b), muv(c), muv(d), r, g, bl);
+  else gb.addQuad(a, d, c, b, muv(a), muv(d), muv(c), muv(b), r, g, bl);
+}
+
+/**
+ * Add a quad whose winding is flipped when needed so that the face normal
+ * points along the wanted direction.
+ */
+function faceQuad(
+  gb: GeoBuilder,
+  a: readonly number[], b: readonly number[], c: readonly number[], d: readonly number[],
+  nx: number, ny: number, nz: number,
+  r: number, g: number, bl: number,
+): void {
+  const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+  const vx = d[0] - a[0], vy = d[1] - a[1], vz = d[2] - a[2];
+  const mx = uy * vz - uz * vy;
+  const my = uz * vx - ux * vz;
+  const mz = ux * vy - uy * vx;
+  if (mx * nx + my * ny + mz * nz >= 0) gb.addQuad(a, b, c, d, muv(a), muv(b), muv(c), muv(d), r, g, bl);
+  else gb.addQuad(a, d, c, b, muv(a), muv(d), muv(c), muv(b), r, g, bl);
+}
+
+/** Sample position / tangent / normal at an arc-length along a road piece. */
+interface Sample {
+  x: number; y: number; z: number;
+  tx: number; tz: number;
+  nx: number; nz: number;
+}
+
+function sampleAt(pts: Vec3[], nrm: Float32Array, cum: number[], s: number): Sample {
+  const total = cum[cum.length - 1];
+  const sc = Math.max(0, Math.min(total, s));
+  let i = 0;
+  while (i < pts.length - 2 && cum[i + 1] < sc) i++;
+  const len = Math.max(1e-4, cum[i + 1] - cum[i]);
+  const t = Math.min(1, Math.max(0, (sc - cum[i]) / len));
+  const a = pts[i], b = pts[i + 1];
+  let nx = nrm[i * 2] + (nrm[(i + 1) * 2] - nrm[i * 2]) * t;
+  let nz = nrm[i * 2 + 1] + (nrm[(i + 1) * 2 + 1] - nrm[i * 2 + 1]) * t;
+  const nl = Math.hypot(nx, nz) || 1;
+  nx /= nl; nz /= nl;
+  return {
+    x: a.x + (b.x - a.x) * t,
+    y: a.y + (b.y - a.y) * t,
+    z: a.z + (b.z - a.z) * t,
+    // tangent of travel (the lateral normal is (-t.z, t.x), so t = (n.z, -n.x))
+    tx: nz, tz: -nx,
+    nx, nz,
+  };
+}
+
+/** Repaired asphalt patches: ragged flat polygons of slightly fresher tar. */
+function addAsphaltPatches(gb: GeoBuilder, pc: PieceCtx): void {
+  if (pc.total < 45) return;
+  const rnd = seededRandom((Math.imul(pc.piece.id | 0, 2654435761) ^ 0x9e37) >>> 0);
+  const count = Math.min(2, Math.floor(pc.total / 90) + (rnd() < 0.5 ? 1 : 0));
+  for (let k = 0; k < count; k++) {
+    const s = 10 + rnd() * (pc.total - 20);
+    const p = sampleAt(pc.pts, pc.nrm, pc.cum, s);
+    const lat = (rnd() - 0.5) * pc.hw * 1.1;
+    const rad = 1.6 + rnd() * 2.4;
+    const x = p.x + p.nx * lat, z = p.z + p.nz * lat;
+    const ring: number[][] = [];
+    for (let j = 0; j < POTHOLE_RING; j++) {
+      const ang = (j / POTHOLE_RING) * Math.PI * 2 + rnd() * 0.3;
+      const rr = 0.7 + rnd() * 0.5;
+      ring.push([x + Math.cos(ang) * rr * rad * 1.3, z + Math.sin(ang) * rr * rad]);
+    }
+    const tone = 0.22 + rnd() * 0.05;
+    potholeFan(gb, x, z, p.y + 0.05 + DECAL_Y.patch, ring, tone, tone, tone * 1.06);
+  }
+}
+
+/** Oil drips near the middle of the carriageway. */
+function addOilStains(gb: GeoBuilder, pc: PieceCtx): void {
+  if (pc.total < 30) return;
+  const rnd = seededRandom((Math.imul(pc.piece.id | 0, 40503) ^ 0x1234) >>> 0);
+  const count = Math.min(3, Math.floor(pc.total / 60) + 1);
+  for (let k = 0; k < count; k++) {
+    const s = 8 + rnd() * (pc.total - 16);
+    const p = sampleAt(pc.pts, pc.nrm, pc.cum, s);
+    const lat = (rnd() - 0.5) * pc.hw * 0.8;
+    const rad = 0.45 + rnd() * 0.6;
+    const x = p.x + p.nx * lat, z = p.z + p.nz * lat;
+    const ring: number[][] = [];
+    for (let j = 0; j < POTHOLE_RING; j++) {
+      const ang = (j / POTHOLE_RING) * Math.PI * 2 + rnd() * 0.25;
+      const rr = 0.75 + rnd() * 0.4;
+      ring.push([x + Math.cos(ang) * rr * rad, z + Math.sin(ang) * rr * rad * 0.85]);
+    }
+    potholeFan(gb, x, z, p.y + 0.05 + DECAL_Y.oil, ring, 0.055, 0.052, 0.05);
+  }
+}
+
+/** Dark tyre skids: curved streaks along the wheel paths. */
+function addTyreSkids(gb: GeoBuilder, pc: PieceCtx): void {
+  if (pc.total < 26) return;
+  const rnd = seededRandom((Math.imul(pc.piece.id | 0, 22695477) ^ 0xabcd) >>> 0);
+  if (rnd() > 0.75) return;
+  const streaks = rnd() < 0.45 ? 2 : 1;
+  for (let k = 0; k < streaks; k++) {
+    const len = 7 + rnd() * 14;
+    const s0 = 4 + rnd() * Math.max(1, pc.total - len - 8);
+    const latBase = (rnd() < 0.5 ? -1 : 1) * pc.hw * (0.32 + rnd() * 0.16);
+    const amp = 0.35 + rnd() * 0.7;
+    const w = 0.2 + rnd() * 0.16;
+    const steps = 7;
+    for (let i = 0; i < steps; i++) {
+      const t0 = i / steps, t1 = (i + 1) / steps;
+      const A = sampleAt(pc.pts, pc.nrm, pc.cum, s0 + len * t0);
+      const B = sampleAt(pc.pts, pc.nrm, pc.cum, s0 + len * t1);
+      const la = latBase + Math.sin(t0 * Math.PI * 1.7 + k * 1.3) * amp;
+      const lb = latBase + Math.sin(t1 * Math.PI * 1.7 + k * 1.3) * amp;
+      const ya = A.y + 0.05 + DECAL_Y.skid, yb = B.y + 0.05 + DECAL_Y.skid;
+      const p0 = [A.x + A.nx * (la - w / 2), ya, A.z + A.nz * (la - w / 2)];
+      const p1 = [B.x + B.nx * (lb - w / 2), yb, B.z + B.nz * (lb - w / 2)];
+      const p2 = [B.x + B.nx * (lb + w / 2), yb, B.z + B.nz * (lb + w / 2)];
+      const p3 = [A.x + A.nx * (la + w / 2), ya, A.z + A.nz * (la + w / 2)];
+      upQuad(gb, p0, p1, p2, p3, 0.2, 0.2, 0.21);
+    }
+  }
+}
+
+/** Dirt and grit washed up along the kerb line. */
+function addKerbDirt(gb: GeoBuilder, pc: PieceCtx): void {
+  if (pc.total < 18 || pc.hw < 1.6) return;
+  const rnd = seededRandom((Math.imul(pc.piece.id | 0, 1103515245) ^ 0x77) >>> 0);
+  for (const side of [-1, 1]) {
+    let s = 2 + rnd() * 8;
+    while (s < pc.total - 3) {
+      const seg = 2.5 + rnd() * 7;
+      const s1 = Math.min(pc.total - 1.5, s + seg);
+      const w = 0.22 + rnd() * 0.3;
+      const A = sampleAt(pc.pts, pc.nrm, pc.cum, s);
+      const B = sampleAt(pc.pts, pc.nrm, pc.cum, s1);
+      const la = side * (pc.hw - w), lb = side * (pc.hw - w);
+      const ya = A.y + 0.05 + DECAL_Y.dirt, yb = B.y + 0.05 + DECAL_Y.dirt;
+      const p0 = [A.x + A.nx * (la - w / 2), ya, A.z + A.nz * (la - w / 2)];
+      const p1 = [B.x + B.nx * (lb - w / 2), yb, B.z + B.nz * (lb - w / 2)];
+      const p2 = [B.x + B.nx * (lb + w / 2), yb, B.z + B.nz * (lb + w / 2)];
+      const p3 = [A.x + A.nx * (la + w / 2), ya, A.z + A.nz * (la + w / 2)];
+      const tone = 0.36 + rnd() * 0.1;
+      upQuad(gb, p0, p1, p2, p3, tone * 1.05, tone * 0.92, tone * 0.72);
+      s = s1 + 1 + rnd() * 6; // gaps where the kerb was cleaned / rebuilt
+    }
+  }
+}
+
+/**
+ * Zebra crossing: white bars laid across the carriageway, repeated along the
+ * travel direction (the classic ladder pattern). Placed on the approach to a
+ * junction / chauraha.
+ */
+function addZebraCrossing(gb: GeoBuilder, pc: PieceCtx, sCenter: number): void {
+  const BAR = 0.45, GAP = 0.5, DEPTH = 3.0;
+  const hw = pc.hw;
+  const start = Math.max(0.5, Math.min(pc.total - DEPTH - 0.5, sCenter - DEPTH / 2));
+  for (let s = start; s + BAR < start + DEPTH; s += BAR + GAP) {
+    const A = sampleAt(pc.pts, pc.nrm, pc.cum, s);
+    const B = sampleAt(pc.pts, pc.nrm, pc.cum, s + BAR);
+    const ya = A.y + 0.05 + DECAL_Y.zebra, yb = B.y + 0.05 + DECAL_Y.zebra;
+    const p0 = [A.x + A.nx * -hw, ya, A.z + A.nz * -hw];
+    const p1 = [B.x + B.nx * -hw, yb, B.z + B.nz * -hw];
+    const p2 = [B.x + B.nx * hw, yb, B.z + B.nz * hw];
+    const p3 = [A.x + A.nx * hw, ya, A.z + A.nz * hw];
+    upQuad(gb, p0, p1, p2, p3, 0.92, 0.92, 0.88);
+  }
+}
+
+/**
+ * Speed breaker: a real raised rumble strip across the carriageway, painted in
+ * alternating black / yellow bands. Built from a lofted profile so it has
+ * genuine height (cars really bump over it).
+ */
+function addSpeedBreaker(gb: GeoBuilder, pc: PieceCtx, sCenter: number): void {
+  const profile: [number, number][] = [
+    [-1.0, 0], [-0.62, 0.09], [-0.3, 0.15], [0.3, 0.15], [0.62, 0.09], [1.0, 0],
+  ];
+  const hw = pc.hw;
+  const c = sampleAt(pc.pts, pc.nrm, pc.cum, sCenter);
+  const cell = 0.9;
+  const cells = Math.max(2, Math.round((2 * hw) / cell));
+  const at = (lat: number, off: number, h: number): number[] => [
+    c.x + c.nx * lat + c.tx * off,
+    c.y + 0.05 + h,
+    c.z + c.nz * lat + c.tz * off,
+  ];
+  for (let i = 0; i < profile.length - 1; i++) {
+    const [o0, h0] = profile[i], [o1, h1] = profile[i + 1];
+    for (let k = 0; k < cells; k++) {
+      const l0 = -hw + (2 * hw) * (k / cells);
+      const l1 = -hw + (2 * hw) * ((k + 1) / cells);
+      const p0 = at(l0, o0, h0), p1 = at(l1, o0, h0);
+      const p2 = at(l1, o1, h1), p3 = at(l0, o1, h1);
+      if (k % 2 === 0) upQuad(gb, p0, p1, p2, p3, 0.1, 0.1, 0.11);
+      else upQuad(gb, p0, p1, p2, p3, 0.78, 0.6, 0.13);
+    }
+    // vertical skirt at the very edges of the carriageway
+    if (i === 0 || i === profile.length - 2) {
+      for (const side of [-1, 1]) {
+        const lat = side * hw;
+        const p0 = at(lat, o0, h0), p1 = at(lat, o1, h1);
+        const q0 = at(lat, o0, 0), q1 = at(lat, o1, 0);
+        faceQuad(gb, p0, q0, q1, p1, side * c.nx, 0, side * c.nz, 0.28, 0.27, 0.25);
+      }
+    }
+  }
+}
+
 export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: GeoBuilder): RoadBuildResult {
   const segments: RoadSegment[] = [];
   const lights: LightSpot[] = [];
   const potholes: Pothole[] = [];
   const vertexInfo = new Map<string, { ends: number; passes: number; w: number; y: number }>();
+  const pieces: PieceCtx[] = [];
 
   for (const piece of chunk.roads) {
     const isMotor = MOTOR.has(piece.h);
@@ -239,11 +500,14 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
     const cum = cumulative(pts);
     const total = cum[cum.length - 1];
     const hw = piece.w / 2;
+    const key0 = `${Math.round(pts[0].x * 4)}|${Math.round(pts[0].z * 4)}`;
+    const key1 = `${Math.round(pts[pts.length - 1].x * 4)}|${Math.round(pts[pts.length - 1].z * 4)}`;
 
     if (isMotor) {
       addRibbon(road, pts, nrm, cum, -hw, hw, 0.05, [1, 1, 1], 'road');
       // sidewalks + curbs
-      if (SIDEWALK_ROADS.has(piece.h) && piece.w >= 4.5) {
+      const hasSidewalk = SIDEWALK_ROADS.has(piece.h) && piece.w >= 4.5;
+      if (hasSidewalk) {
         const sw = 1.9;
         const cTop: [number, number, number] = [0.88, 0.86, 0.82];
         const cCurb: [number, number, number] = [0.62, 0.6, 0.56];
@@ -257,11 +521,21 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
       if (!piece.b && piece.w >= 4.5 && piece.h !== 'track') {
         addPotholes(concrete, pts, nrm, cum, hw, piece.id, potholes);
       }
+      // projected decals (all merged into the concrete mesh → no extra draw call)
+      if (!piece.b && piece.h !== 'track' && piece.w >= 4.5) {
+        const pc: PieceCtx = { piece, pts, nrm, cum, total, hw, isMotor, key0, key1 };
+        addAsphaltPatches(concrete, pc);
+        addOilStains(concrete, pc);
+        addTyreSkids(concrete, pc);
+        if (hasSidewalk) addKerbDirt(concrete, pc);
+      }
     } else {
       // footpaths / pedestrian lanes / tracks in concrete / dirt colours
       const col: [number, number, number] = piece.h === 'track' ? [0.62, 0.54, 0.42] : [0.86, 0.84, 0.8];
       addRibbon(concrete, pts, nrm, cum, -hw, hw, 0.1, col, 'metric', 0.4);
     }
+
+    if (isMotor) pieces.push({ piece, pts, nrm, cum, total, hw, isMotor, key0, key1 });
 
     // segments for AI / street naming
     const segStep = Math.max(1, Math.floor((pts.length - 1) / 3));
@@ -355,12 +629,35 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
   }
 
   // junction pads
+  const junctionKeys = new Set<string>();
   for (const [k, info] of vertexInfo) {
-    if (!(info.ends >= 3 || (info.ends >= 1 && info.passes >= 1))) continue;
+    const isJunction = info.ends >= 3 || (info.ends >= 1 && info.passes >= 1);
+    if (!isJunction) continue;
+    junctionKeys.add(k);
     const [kx, kz] = k.split('|');
     const x = parseInt(kx, 10) / 4, z = parseInt(kz, 10) / 4;
     const radius = Math.min(14, Math.max(3.4, info.w * 0.78));
     addJunctionPad(road, x, z, (info.y ?? 0) + 0.062, radius);
+  }
+
+  // zebra crossings on the approaches to junctions, plus raised speed breakers
+  for (const pc of pieces) {
+    if (pc.piece.b || pc.hw < 2.2) continue;
+    // crossing sits ~9 m before the junction it belongs to
+    if (junctionKeys.has(pc.key0)) {
+      addZebraCrossing(concrete, pc, Math.min(11, pc.total * 0.4));
+    }
+    if (junctionKeys.has(pc.key1)) {
+      addZebraCrossing(concrete, pc, Math.max(pc.total - 11, pc.total * 0.6));
+    }
+    // one rumble strip per long piece, deterministic
+    if (pc.total > 70 && pc.hw >= 2.2) {
+      const rnd = seededRandom((Math.imul(pc.piece.id | 0, 69069) ^ 0x2f) >>> 0);
+      if (rnd() < 0.55) {
+        const s = pc.total * (0.35 + rnd() * 0.3);
+        addSpeedBreaker(concrete, pc, s);
+      }
+    }
   }
 
   return { segments, lights, potholes };

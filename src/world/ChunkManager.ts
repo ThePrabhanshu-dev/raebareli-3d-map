@@ -28,6 +28,8 @@ export interface ActiveChunk {
   potholes: Pothole[];
   tris: number;
   draws: number;
+  /** textures owned by this chunk that must be disposed on unload */
+  ownedTextures: THREE.Texture[];
 }
 
 export interface StreetHit {
@@ -78,6 +80,10 @@ export class ChunkManager {
   readonly hash = new SpatialHash();
   active = new Map<string, ActiveChunk>();
   readonly base: string;
+  /** called after a chunk finished building (systems can register their data) */
+  onChunkBuilt: ((key: string, chunk: ActiveChunk) => void) | null = null;
+  /** called right before a chunk is unloaded (systems can drop their data) */
+  onChunkUnloaded: ((key: string) => void) | null = null;
   private scene: THREE.Scene;
   private mats: Materials;
   private radius = 2;
@@ -323,6 +329,39 @@ export class ChunkManager {
     const tN = data.terrainN ?? 11;
     const tStep = data.terrainStep ?? 25;
     const tGrid = data.terrain;
+    // Orthorectified ground / satellite atlas for this chunk (optional).
+    // It is drawn as a thin overlay on top of the procedural terrain, so the
+    // imagery sits UNDERNEATH the OSM roads and plots while the procedural
+    // ground still shows through where no imagery is available.
+    const groundAtlas = data.ground ? `${this.base}world/${data.ground}` : null;
+    const ownedTextures: THREE.Texture[] = [];
+    let groundOverlayMaterial: THREE.Material | null = null;
+    const overlay = new GeoBuilder();
+    if (groundAtlas) {
+      // The base ground material tiles its maps in world space, which does not
+      // work with chunk-local UVs, so the atlas gets its own simple material.
+      const gm = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        roughness: 0.95,
+        metalness: 0.0,
+        alphaTest: 0.5,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+        envMapIntensity: 0.35,
+      });
+      gm.userData.__perChunkMaterial = true;
+      const tex = new THREE.TextureLoader().load(groundAtlas, (t) => {
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.anisotropy = 4;
+        t.needsUpdate = true;
+        gm.map = t;
+        gm.needsUpdate = true;
+      });
+      tex.colorSpace = THREE.SRGBColorSpace;
+      ownedTextures.push(tex);
+      groundOverlayMaterial = gm;
+    }
     if (tGrid && tGrid.length >= tN * tN) {
       const baseX = data.cx * CS;
       const baseZ = data.cz * CS;
@@ -349,6 +388,23 @@ export class ChunkManager {
           const ny2 = (C[2]-A[2])*(D[0]-A[0]) - (C[0]-A[0])*(D[2]-A[2]);
           if (ny2 >= 0) terrain.addTri(A, C, D, uA, uC, uD, 0.55, 0.56, 0.5, 0, 1, 0);
           else terrain.addTri(A, D, C, uA, uD, uC, 0.55, 0.56, 0.5, 0, 1, 0);
+
+          // ortho ground overlay: same grid, chunk-local UVs, lifted a hair
+          if (groundOverlayMaterial) {
+            const lift = 0.02;
+            const oA: number[] = [A[0], A[1] + lift, A[2]];
+            const oB: number[] = [B[0], B[1] + lift, B[2]];
+            const oC: number[] = [C[0], C[1] + lift, C[2]];
+            const oD: number[] = [D[0], D[1] + lift, D[2]];
+            const vA: number[] = [ix / (tN - 1), iz / (tN - 1)];
+            const vB: number[] = [(ix + 1) / (tN - 1), iz / (tN - 1)];
+            const vC: number[] = [(ix + 1) / (tN - 1), (iz + 1) / (tN - 1)];
+            const vD: number[] = [ix / (tN - 1), (iz + 1) / (tN - 1)];
+            if (ny1 >= 0) overlay.addTri(oA, oB, oC, vA, vB, vC, 1, 1, 1, 0, 1, 0);
+            else overlay.addTri(oA, oC, oB, vA, vC, vB, 1, 1, 1, 0, 1, 0);
+            if (ny2 >= 0) overlay.addTri(oA, oC, oD, vA, vC, vD, 1, 1, 1, 0, 1, 0);
+            else overlay.addTri(oA, oD, oC, vA, vD, vC, 1, 1, 1, 0, 1, 0);
+          }
         }
       }
     }
@@ -380,6 +436,9 @@ export class ChunkManager {
     addMesh(rail, m.rail, { receive: true, name: 'rail' });
     addMesh(water, m.water, { receive: false, renderOrder: 1, name: 'water' });
     addMesh(terrain, m.ground, { receive: true, name: 'terrain' });
+    if (groundOverlayMaterial) {
+      addMesh(overlay, groundOverlayMaterial, { receive: true, name: 'groundAtlas' });
+    }
 
     // roof props: parapet slabs + AC units (unit box) and water tanks (unit cylinder)
     if (boxes.length || tanks.length) {
@@ -407,9 +466,11 @@ export class ChunkManager {
     }
 
     this.scene.add(group);
-    this.active.set(key, { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws });
+    const activeChunk: ActiveChunk = { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws, ownedTextures };
+    this.active.set(key, activeChunk);
     this.builtTotal++;
     void t0;
+    this.onChunkBuilt?.(key, activeChunk);
 
     // colliders for buildings
     for (const b of data.buildings) {
@@ -424,7 +485,7 @@ export class ChunkManager {
       this.hash.addCollider(key, col);
     }
     // instanced props
-    this.props.addChunk(key, lights, trees);
+    this.props.addChunk(key, lights, trees, data);
   }
 
   /** Sample the real-terrain height (meters, relative to origin) at (x,z) from loaded/cached chunks. */
@@ -478,9 +539,19 @@ export class ChunkManager {
         mesh.geometry.dispose();
       }
     });
+    // dispose per-chunk GPU resources (ground atlas texture + its material)
+    for (const tex of ch.ownedTextures) tex.dispose();
+    ch.ownedTextures.length = 0;
+    for (const o of ch.group.children) {
+      const mesh = o as THREE.Mesh;
+      if (mesh.isMesh && mesh.material && (mesh.material as THREE.Material).userData.__perChunkMaterial) {
+        (mesh.material as THREE.Material).dispose();
+      }
+    }
     this.hash.removeChunk(key);
     this.props.removeChunk(key);
     this.active.delete(key);
+    this.onChunkUnloaded?.(key);
   }
 
   // -------------------------------------------------------------------------
@@ -515,6 +586,32 @@ export class ChunkManager {
       }
     }
     return best;
+  }
+
+  /**
+   * Surface classifier used by the Pacejka tyre model:
+   * 0 = asphalt (on the carriageway), 1 = dusty shoulder, 2 = dirt / grass.
+   */
+  surfaceAt(x: number, z: number): number {
+    let best = Infinity;
+    for (const ch of this.active.values()) {
+      const minX = ch.cx * CS, minZ = ch.cz * CS;
+      if (x < minX - 30 || x > minX + CS + 30 || z < minZ - 30 || z > minZ + CS + 30) continue;
+      for (const s of ch.segments) {
+        if (s.h === 'footway' || s.h === 'path' || s.h === 'track') continue;
+        const dx = s.x2 - s.x1, dz = s.z2 - s.z1;
+        const len2 = dx * dx + dz * dz;
+        if (len2 < 1e-6) continue;
+        let t = ((x - s.x1) * dx + (z - s.z1) * dz) / len2;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const px = s.x1 + dx * t, pz = s.z1 + dz * t;
+        const d = Math.hypot(x - px, z - pz) - s.w / 2;
+        if (d < best) best = d;
+      }
+    }
+    if (best <= 0) return 0;
+    if (best <= 3.5) return 1;
+    return 2;
   }
 
   /** All active motor segments (used by PedestrianAI / TrafficAI helpers). */

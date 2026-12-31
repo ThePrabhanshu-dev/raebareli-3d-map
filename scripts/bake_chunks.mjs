@@ -41,44 +41,47 @@ function unproject(x, z) {
 const CS = 250; // chunk size in meters
 
 // -------------------------------------------------------------------------
-// Real elevation (SRTM 1-arc-second HGT, 30 m posting) sampling
+// Real elevation sampling (SRTM 1-arc-second HGT 30 m / Copernicus COP30)
 // -------------------------------------------------------------------------
-import { readFileSync as _readFileSync } from 'node:fs';
-const HGT_PATH = resolve(ROOT, 'data_raw', 'elevation', 'N26E081.hgt');
-const HGT_N = 3601; // samples per side (1 deg at 1 arc-sec)
-const HGT_TILE_LAT = 26; // south edge latitude of the tile
-const HGT_TILE_LON = 81; // west edge longitude of the tile
-const HGT_BUF = _readFileSync(HGT_PATH);
-function hgtElev(lat, lon) {
-  // HGT rows run from the north edge down; cols from the west edge east.
-  const row = (HGT_TILE_LAT + 1 - lat) * (HGT_N - 1);
-  const col = (lon - HGT_TILE_LON) * (HGT_N - 1);
-  const r0 = Math.max(0, Math.min(HGT_N - 2, Math.floor(row)));
-  const c0 = Math.max(0, Math.min(HGT_N - 2, Math.floor(col)));
-  const fr = row - r0, fc = col - c0;
-  const idx = (r, c) => (r * HGT_N + c) * 2;
-  const a = HGT_BUF.readInt16BE(idx(r0, c0));
-  const b = HGT_BUF.readInt16BE(idx(r0, c0 + 1));
-  const cc = HGT_BUF.readInt16BE(idx(r0 + 1, c0));
-  const d = HGT_BUF.readInt16BE(idx(r0 + 1, c0 + 1));
-  // voids are encoded as -32768; clamp to neighbours by treating as the average
-  const fix = (v) => (v === -32768 ? NaN : v);
-  const va = fix(a), vb = fix(b), vc = fix(cc), vd = fix(d);
-  const vals = [va, vb, vc, vd].filter((v) => Number.isFinite(v));
-  if (vals.length === 0) return 0;
-  const interp = (va, vb, vc, vd) => {
-    const A = Number.isFinite(va) ? va : (vb + vc) / 2;
-    const B = Number.isFinite(vb) ? vb : (va + vd) / 2;
-    const C = Number.isFinite(vc) ? vc : (va + vd) / 2;
-    const D = Number.isFinite(vd) ? vd : (vb + vc) / 2;
-    return A * (1 - fr) * (1 - fc) + B * (1 - fr) * fc + C * fr * (1 - fc) + D * fr * fc;
-  };
-  return interp(va, vb, vc, vd);
+// The DEM module reads the tiles it already cached in `data_raw/elevation/`
+// and downloads the missing ones on demand, so the baker always produces
+// real relief for the Sai river bed, the Sharda canal banks, bridges and
+// railway crossings.  Without any DEM the world stays flat (old behaviour).
+import { openDem, makeElevSampler } from './dem.mjs';
+
+const ELEV_DIR = resolve(ROOT, 'data_raw', 'elevation');
+
+/** CLI flag: --dem=srtm|cop30|none */
+const DEM_FLAG = (process.argv.find((a) => a.startsWith('--dem=')) || '').split('=')[1] || 'srtm';
+
+/** Active elevation sampler: the DEM module first, a flat world as fallback. */
+let elevSampler = () => 0;
+let elevOrigin = 0;
+
+async function initElevation() {
+  if (DEM_FLAG === 'none') {
+    console.log('Elevation: disabled (--dem=none), using a flat world');
+    return;
+  }
+  console.log(`Elevation: fetching ${DEM_FLAG.toUpperCase()} DEM tiles for Raebareli ...`);
+  const src = await openDem({
+    provider: DEM_FLAG,
+    bbox: { south: 26.1, west: 81.1, north: 26.35, east: 81.4 },
+    dir: ELEV_DIR,
+  });
+  if (!src) {
+    console.warn('Elevation: no DEM available, using a flat world');
+    return;
+  }
+  const origin = src.elev(ORIGIN_LAT, ORIGIN_LON);
+  elevOrigin = Number.isFinite(origin) ? origin : 0;
+  elevSampler = makeElevSampler(src, elevOrigin);
+  console.log(`Elevation: ${DEM_FLAG.toUpperCase()} DEM ready, origin ${elevOrigin.toFixed(1)} m`);
 }
-const ORIGIN_ELEV = hgtElev(ORIGIN_LAT, ORIGIN_LON);
+
 function sampleElev(x, z) {
   const ll = unproject(x, z);
-  return hgtElev(ll.lat, ll.lon) - ORIGIN_ELEV;
+  return elevSampler(ll.lat, ll.lon);
 }
 const RDP_EPS = 0.4; // collinear simplification tolerance in meters
 const BBOX = { south: 26.185, west: 81.195, north: 26.265, east: 81.295 };
@@ -438,6 +441,7 @@ function assembleRings(wayIds, wayNodes) {
 // ---------------------------------------------------------------------------
 async function main() {
   const t0 = Date.now();
+  await initElevation();
   const raw = JSON.parse(await readFile(RAW_FILE, 'utf8'));
   const elements = raw.elements;
   console.log(`Loaded ${elements.length} raw OSM elements from ${RAW_FILE}`);

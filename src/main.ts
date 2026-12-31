@@ -9,22 +9,26 @@ import * as THREE from 'three';
 import { createMaterials, setTextureAnisotropy, type Materials } from './world/Textures';
 import { ChunkManager } from './world/ChunkManager';
 import { DayNightCycle } from './world/DayNightCycle';
+import { CsmShadows } from './world/CsmShadows';
+import { setFacadeQuality } from './world/BuildingBuilder';
 import { Landmarks } from './world/Landmarks';
 import { formatLatLon } from './world/Projection';
 import { highwayLabel, type Manifest, type RoadGraphData } from './world/types';
 import { QualityScaler, type QualityMode } from './core/QualityScaler';
 import { Input } from './core/Input';
 import { AudioSys } from './core/AudioSys';
+import { AssetLoader } from './core/AssetLoader';
 import type { NavGraph } from './systems/NavGraph';
 import { CameraRig, type CameraTarget } from './systems/CameraRig';
 import { GpsRoute } from './systems/Gps';
 import type { Effects } from './systems/Effects';
+import { PostFX } from './systems/PostFX';
 import type { MissionSystem } from './systems/Missions';
 import { PlayerController } from './entities/PlayerController';
 import { Vehicle, type VehicleInput, type VehicleWorld } from './entities/Vehicle';
 import { VEHICLE_SPECS, type VehicleType } from './entities/VehicleModels';
 import type { TrafficAI } from './entities/TrafficAI';
-import type { PedestrianAI } from './entities/PedestrianAI';
+import { PedestrianManager, buildSidewalkPaths } from './entities/PedestrianManager';
 import type { PoliceAI } from './entities/PoliceAI';
 import { Hud, type SearchEntry } from './ui/Hud';
 import { Minimap } from './ui/Minimap';
@@ -65,13 +69,15 @@ class Game {
   private drivables: Vehicle[] = [];
   private driving: Vehicle | null = null;
   private traffic!: TrafficAI;
-  private peds!: PedestrianAI;
+  private peds!: PedestrianManager;
   private police!: PoliceAI;
   private missions!: MissionSystem;
   private gps!: GpsRoute;
   private effects!: Effects;
   private headSpot!: THREE.SpotLight;
   private world!: VehicleWorld;
+  private postfx!: PostFX;
+  private csm!: CsmShadows;
 
   // state
   private running = false;
@@ -117,12 +123,16 @@ class Game {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.rig = new CameraRig(window.innerWidth / Math.max(1, window.innerHeight));
 
     this.hud.setLoading(0.2, 'Baking procedural PBR textures…');
     this.mats = createMaterials();
     setTextureAnisotropy(this.mats, this.renderer.capabilities.getMaxAnisotropy());
+
+    // one shared GLTF/Draco/KTX2/Meshopt pipeline for the whole game
+    this.hud.setLoading(0.24, 'Initialising the shared asset decoders…');
+    await AssetLoader.instance.init(this.renderer);
 
     this.input = new Input(canvas);
     try {
@@ -136,12 +146,25 @@ class Game {
     this.dayNight = new DayNightCycle(this.scene, this.renderer, this.mats);
     this.dayNight.setPreset(2); // Warm Golden Hour by default
 
+    // Cascaded shadow maps + the post-processing chain (SSAO/SSR, god rays,
+    // velocity blur, HDR bloom). Both are driven by the quality tier.
+    this.postfx = new PostFX(this.renderer, this.scene, this.rig.camera);
+    this.csm = new CsmShadows(this.scene, this.rig.camera);
+    this.csm.setLegacySun(this.dayNight.sun);
+    this.csm.syncSun(this.dayNight.sunColor, this.dayNight.sunIntensity, this.dayNight.sunDirection);
+
     this.hud.setLoading(0.28, 'Preparing landmarks (Rae Bareli Junction, chaurahas, ramps)…');
     this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
     this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
+    setFacadeQuality(this.quality);
     this.landmarks.setTerrainSampler((x, z) => this.mgr.terrainHeightAt(x, z));
     this.landmarks.addColliders(this.mgr.hash);
-    this.world = { hash: this.mgr.hash, landmarks: this.landmarks, potholeAt: (x, z) => this.mgr.potholeAt(x, z) };
+    this.world = {
+      hash: this.mgr.hash,
+      landmarks: this.landmarks,
+      potholeAt: (x, z) => this.mgr.potholeAt(x, z),
+      surfaceAt: (x, z) => this.mgr.surfaceAt(x, z),
+    };
     const home = this.manifest.landmarks.home;
     if (home) this.hud.setStartLocation(`${home.n} · Civil Lines, Raebareli`);
 
@@ -159,12 +182,11 @@ class Game {
 
     // ---- systems ----
     this.hud.setLoading(0.84, 'Building A* navigation & traffic…');
-    const [{ NavGraph }, { Effects }, { MissionSystem }, { TrafficAI }, { PedestrianAI }, { PoliceAI }] = await Promise.all([
+    const [{ NavGraph }, { Effects }, { MissionSystem }, { TrafficAI }, { PoliceAI }] = await Promise.all([
       import('./systems/NavGraph'),
       import('./systems/Effects'),
       import('./systems/Missions'),
       import('./entities/TrafficAI'),
-      import('./entities/PedestrianAI'),
       import('./entities/PoliceAI'),
     ]);
     this.nav = new NavGraph(this.graphData);
@@ -190,7 +212,12 @@ class Game {
     window.addEventListener('beforeunload', () => this.saveGame(this.player.x, this.player.z, this.player.yaw));
 
     this.traffic = new TrafficAI(this.scene, this.nav, 10);
-    this.peds = new PedestrianAI(this.scene, 16);
+    this.peds = new PedestrianManager({
+      scene: this.scene,
+      quality: this.quality,
+      renderer: this.renderer,
+      modelUrl: './models/pedestrian.glb',
+    });
     this.police = new PoliceAI(this.scene, this.nav, 4);
     this.police.syncWanted(0, sp.x, sp.z);
     this.peds.onPedHit = () => {
@@ -198,6 +225,15 @@ class Game {
       this.audio.play('crash');
       this.rig.addShake(0.22);
       this.hud.toast('You hit a pedestrian! Wanted level rising…');
+    };
+
+    // the crowd follows the streamed world: every chunk hands its sidewalk
+    // paths to the manager, every unloaded chunk takes them away again
+    this.mgr.onChunkBuilt = (key, chunk) => {
+      this.peds.registerChunk(key, buildSidewalkPaths(chunk.segments));
+    };
+    this.mgr.onChunkUnloaded = (key) => {
+      this.peds.unregisterChunk(key);
     };
 
     this.effects = new Effects(this.scene);
@@ -268,6 +304,11 @@ class Game {
     this.hud.setLoading(1, 'World ready.');
     this.hud.setReady();
     this.hud.showTouch(this.touch.isTouchDevice);
+
+    // dev-only diagnostics hook (stripped from production builds)
+    if (import.meta.env.DEV) {
+      (window as unknown as Record<string, unknown>).__up33 = this;
+    }
 
     // initial camera placement behind the player
     this.rig.snap();
@@ -386,12 +427,51 @@ class Game {
     this.renderer.setPixelRatio(q.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.mgr.setRadius(q.windowRadius);
+    setFacadeQuality(this.quality);
     this.dayNight.configureShadow(q.shadows, q.shadowSize, q.tier === 'High' ? 108 : 74);
+    this.dayNight.configureQuality({
+      csm: q.csm,
+      volumetrics: q.volumetrics,
+      shadowSize: q.shadowSize,
+      pbrHigh: q.pbrHigh,
+    });
+    this.csm.apply({
+      enabled: q.csm && q.shadows,
+      cascades: q.csmCascades,
+      shadowSize: q.shadowSize,
+      maxFar: q.tier === 'High' ? 340 : 220,
+    });
+    this.postfx.setSettings({
+      ao: q.ao,
+      bloom: q.bloom,
+      reflections: q.reflections,
+      motionBlur: q.motionBlur,
+      volumetrics: q.volumetrics,
+    });
+    this.postfx.setSize(window.innerWidth, window.innerHeight, q.pixelRatio);
+    this.applyVehicleQuality();
     const win = this.quality.tier === 'Low' ? '2x2' : q.windowRadius === 2 ? '5x5' : '3x3';
     this.hud.setQualityUI(
       this.quality.mode,
-      `Active tier: ${q.tier} (${this.quality.mode}) · window ${win} · shadows ${q.shadows ? `${q.shadowSize}px` : 'off'} · pixel ratio ${q.pixelRatio.toFixed(2)}`,
+      `Active tier: ${q.tier} (${this.quality.mode}) · window ${win} · shadows ${q.shadows ? `${q.shadowSize}px${q.csm ? ` ×${q.csmCascades} CSM` : ''}` : 'off'} · pixel ratio ${q.pixelRatio.toFixed(2)}`,
     );
+  }
+
+  /** Pushes the quality tier into every vehicle: suspension, PBR paint, light cookies. */
+  private applyVehicleQuality(): void {
+    const q = this.quality.settings;
+    const night = this.dayNight.isNight;
+    const apply = (v: Vehicle | null | undefined): void => {
+      if (!v) return;
+      v.setQuality({ vehicleSuspension: q.vehicleSuspension, pbrHigh: q.pbrHigh });
+      v.enableHeadlightCookies(night);
+      // Only the driven vehicle owns a cookie-textured spotlight: every
+      // textured spot light costs one scene-wide texture unit.
+      v.setHeadlightCookie(v === this.driving);
+    };
+    for (const d of this.drivables) apply(d);
+    if (this.traffic) for (const c of this.traffic.cars) if (c.active) apply(c.v);
+    if (this.police) for (const u of this.police.units) if (u.active) apply(u.v);
   }
 
   private cycleTime(): void {
@@ -407,6 +487,9 @@ class Game {
     this.mgr.props.setNight(night);
     this.landmarks.setNight(night);
     this.effects.setNight(night);
+    // the sun colour / direction changed: cascades and head lights follow
+    this.csm.syncSun(this.dayNight.sunColor, this.dayNight.sunIntensity, this.dayNight.sunDirection);
+    this.applyVehicleQuality();
   }
 
   private onResize(): void {
@@ -423,6 +506,8 @@ class Game {
     this.rig.resize(w, h);
     this.renderer.setPixelRatio(this.quality.settings.pixelRatio);
     this.renderer.setSize(w, h, false);
+    this.postfx.setSize(w, h, this.quality.settings.pixelRatio);
+    this.csm.updateFrustums();
   }
 
   // ---------------------------------------------------------------------
@@ -554,6 +639,7 @@ class Game {
     this.player.setVisible(false);
     this.audio.play('enter');
     this.skidPrevValid = false;
+    this.applyVehicleQuality();   // the driven car now owns the head-light cookie
     this.hud.setPrompt(null);
     if (this.gpsTarget) this.recomputeGps();
   }
@@ -576,6 +662,7 @@ class Game {
     this.player.teleport(pos.x, pos.z, v.yaw);
     this.player.y = v.y;
     this.audio.play('exit');
+    this.applyVehicleQuality();   // the cookie goes back to no vehicle
     if (this.gpsTarget) this.recomputeGps();
   }
 
@@ -739,7 +826,11 @@ class Game {
       }
     });
     if (this.hornCooldown > 0) this.hornCooldown -= dt;
-    this.peds.update(dt, this.mgr, px, pz, range, v);
+    this.peds.update(dt, px, pz, this.mgr);
+    // fast vehicles run the pedestrians over
+    if (v && Math.abs(v.speed) > 2.6) {
+      this.peds.runOver(v.x, v.z, v.vx, v.vz, v.speed, v.spec.radius);
+    }
 
     if (this.stars > 0) {
       const caught = this.police.update(dt, { x: px, z: pz, kmh: v ? v.kmh : this.player.speed * 3.6, inVehicle: !!v }, this.world, obstacles);
@@ -774,7 +865,7 @@ class Game {
 
   private tryPunch(): void {
     this.player.punch();
-    // PedestrianAI.punch() calls onPedHit (heat, toast, sound) when someone is hit
+    // the pedestrian manager calls onPedHit (heat, toast, sound) when someone is hit
     this.peds.punch(this.player.x, this.player.z, this.player.yaw);
   }
 
@@ -873,7 +964,7 @@ class Game {
     }
     if (!this.running) {
       // idle render behind the loading / play screen
-      this.renderer.render(this.scene, this.rig.camera);
+      this.postfx.render(rawDt);
       this.input.endFrame();
       return;
     }
@@ -905,7 +996,7 @@ class Game {
     this.updateFrame(rawDt, now);
 
     // ---- render ----
-    this.renderer.render(this.scene, this.rig.camera);
+    this.postfx.render(rawDt);
 
     // ---- debug overlay + HUD readouts after render ----
     this.updateHud(rawDt, now);
@@ -958,6 +1049,10 @@ class Game {
     this.rigLookZ = this.rig.camera.position.z + look.z * 10;
     this.input.consumeDrag();
 
+    // cascades follow the camera so near shadows stay razor sharp
+    this.rig.camera.updateMatrixWorld();
+    this.csm.update();
+
     // entity visuals
     for (const d of this.drivables) d.updateVisual(dt, this.dayNight.isNight);
     for (const c of this.traffic.cars) if (c.active) c.v.updateVisual(dt, this.dayNight.isNight);
@@ -993,6 +1088,9 @@ class Game {
     // sky, fog, shadows, water
     const cam = this.rig.camera.position;
     this.dayNight.update(dt, cam.x, cam.y, cam.z, px, pz, this.quality.settings.fogDensity * (this.raining ? 1.5 : 1));
+    // the cascade lights take over the sun colour / direction
+    this.csm.syncSun(this.dayNight.sunColor, this.dayNight.sunIntensity, this.dayNight.sunDirection);
+    this.updatePostFX(v);
     this.gps.update(dt);
     this.effects.update(dt);
     this.effects.updateRain(dt, px, pz);
@@ -1008,6 +1106,33 @@ class Game {
     return this.rig.camera.getWorldDirection(this._lookTmp);
   }
   private _lookTmp = new THREE.Vector3();
+  private _sunNdc = new THREE.Vector3();
+
+  /**
+   * Feeds the post-processing chain: the sun position in screen space (god
+   * rays / volumetric haze) and the velocity blur strength (nitro).
+   */
+  private updatePostFX(v: Vehicle | null): void {
+    const q = this.quality.settings;
+    const cam = this.rig.camera;
+
+    // god rays need the sun in normalised screen space
+    const sunDir = this.dayNight.sunDirection;
+    const facing = sunDir.dot(this.rigLookDir);
+    this._sunNdc.copy(cam.position).addScaledVector(sunDir, 3000).project(cam);
+    const onScreen =
+      facing > 0 && this._sunNdc.z < 1 && Math.abs(this._sunNdc.x) < 1.8 && Math.abs(this._sunNdc.y) < 1.8;
+    this.postfx.setSunScreenPosition(this._sunNdc.x * 0.5 + 0.5, this._sunNdc.y * 0.5 + 0.5, onScreen);
+
+    // velocity blur grows with speed and peaks while nitro is burning
+    let blur = 0;
+    if (v && q.motionBlur) {
+      const fast = Math.min(1, Math.max(0, (Math.abs(v.speed) / Math.max(1, v.spec.maxSpeed) - 0.5) / 0.5));
+      blur = fast * (v.nitroActive ? 1 : 0.28);
+    }
+    this.postfx.setMotionStrength(blur);
+    this.postfx.setCameraRotation(cam.rotation.y, cam.rotation.x);
+  }
 
   private updateHud(_dt: number, _now: number): void {
     const v = this.driving;

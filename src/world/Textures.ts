@@ -57,6 +57,153 @@ function grayCanvas(src: HTMLCanvasElement, lo: number, hi: number, contrastSeed
   return c;
 }
 
+/**
+ * Sobel height -> tangent-space normal map.
+ * The luminance of the albedo canvas is used as a height field; the resulting
+ * normal map is what gives the PBR materials their real surface relief
+ * (brick mortar, corrugations, asphalt aggregate, stucco trowel marks).
+ */
+function normalCanvas(src: HTMLCanvasElement, strength = 2.4): HTMLCanvasElement {
+  const w = src.width, h = src.height;
+  const [c, g] = makeCanvas(w, h);
+  const sg = src.getContext('2d');
+  if (!sg) return c;
+  const s = sg.getImageData(0, 0, w, h).data;
+  const out = g.createImageData(w, h);
+  const d = out.data;
+  const lum = (x: number, y: number): number => {
+    const xi = Math.max(0, Math.min(w - 1, x));
+    const yi = Math.max(0, Math.min(h - 1, y));
+    const i = (yi * w + xi) * 4;
+    return (s[i] * 0.299 + s[i + 1] * 0.587 + s[i + 2] * 0.114) / 255;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      // Sobel kernel
+      const tl = lum(x - 1, y - 1), t = lum(x, y - 1), tr = lum(x + 1, y - 1);
+      const l = lum(x - 1, y), r = lum(x + 1, y);
+      const bl = lum(x - 1, y + 1), b = lum(x, y + 1), br = lum(x + 1, y + 1);
+      const dx = tl + 2 * l + bl - tr - 2 * r - br;
+      const dy = tl + 2 * t + tr - bl - 2 * b - br;
+      let nx = dx * strength, ny = dy * strength, nz = 1;
+      const len = Math.hypot(nx, ny, nz) || 1;
+      nx /= len; ny /= len; nz /= len;
+      const i = (y * w + x) * 4;
+      d[i] = Math.round((nx * 0.5 + 0.5) * 255);
+      d[i + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+      d[i + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+      d[i + 3] = 255;
+    }
+  }
+  g.putImageData(out, 0, 0);
+  return c;
+}
+
+/**
+ * Ambient occlusion map derived from the height field: creases and recesses
+ * (mortar joints, panel gaps, tyre ruts) darken, exposed surfaces stay bright.
+ */
+function aoCanvas(src: HTMLCanvasElement, strength = 1.0): HTMLCanvasElement {
+  const w = src.width, h = src.height;
+  const [c, g] = makeCanvas(w, h);
+  const sg = src.getContext('2d');
+  if (!sg) return c;
+  const s = sg.getImageData(0, 0, w, h).data;
+  const out = g.createImageData(w, h);
+  const d = out.data;
+  const lum = (x: number, y: number): number => {
+    const xi = Math.max(0, Math.min(w - 1, x));
+    const yi = Math.max(0, Math.min(h - 1, y));
+    const i = (yi * w + xi) * 4;
+    return (s[i] * 0.299 + s[i + 1] * 0.587 + s[i + 2] * 0.114) / 255;
+  };
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const centre = lum(x, y);
+      // average of the 4-neighbourhood: lower than centre => recess => occluded
+      const avg = (lum(x - 1, y) + lum(x + 1, y) + lum(x, y - 1) + lum(x, y + 1)) * 0.25;
+      const diff = Math.max(0, centre - avg) * strength;
+      const occ = Math.max(0, 1 - diff * 1.6);
+      const v = Math.round(255 * Math.min(1, 0.55 + occ * 0.45));
+      const i = (y * w + x) * 4;
+      d[i] = d[i + 1] = d[i + 2] = v;
+      d[i + 3] = 255;
+    }
+  }
+  g.putImageData(out, 0, 0);
+  return c;
+}
+
+/** Flat (constant) non-colour map, e.g. the metalness of stucco or asphalt. */
+function flatCanvas(value: number, size = 8): HTMLCanvasElement {
+  const [c, g] = makeCanvas(size, size);
+  const v = Math.round(255 * Math.max(0, Math.min(1, value)));
+  g.fillStyle = `rgb(${v},${v},${v})`;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
+
+/**
+ * The facade atlas packs 16 cells of 128px, so any whole-atlas Sobel pass
+ * would bleed relief across the cell borders. These helpers process every
+ * cell independently and stitch the results back into an atlas of the same
+ * layout, keeping the material's UV mapping untouched.
+ */
+const ATLAS_CELL = 128;
+
+function perCell(
+  src: HTMLCanvasElement,
+  fn: (cell: HTMLCanvasElement, x: number, y: number) => HTMLCanvasElement,
+): HTMLCanvasElement {
+  const [out, g] = makeCanvas(src.width, src.height);
+  for (let row = 0; row < ATLAS_ROWS; row++) {
+    for (let col = 0; col < ATLAS_COLS; col++) {
+      const x = col * ATLAS_CELL;
+      const y = row * ATLAS_CELL;
+      const [cell, cg] = makeCanvas(ATLAS_CELL, ATLAS_CELL);
+      cg.drawImage(src, x, y, ATLAS_CELL, ATLAS_CELL, 0, 0, ATLAS_CELL, ATLAS_CELL);
+      const res = fn(cell, x, y);
+      g.drawImage(res, 0, 0, ATLAS_CELL, ATLAS_CELL, x, y, ATLAS_CELL, ATLAS_CELL);
+    }
+  }
+  return out;
+}
+
+/** Per-cell normal map for the facade atlas. */
+function atlasNormal(src: HTMLCanvasElement, strength: number): HTMLCanvasElement {
+  return perCell(src, (cell) => normalCanvas(cell, strength));
+}
+
+/** Per-cell roughness map for the facade atlas (glass is smooth, stone is rough). */
+function atlasRoughness(src: HTMLCanvasElement): HTMLCanvasElement {
+  return perCell(src, (cell) => grayCanvas(cell, 0.45, 0.98, 11));
+}
+
+/** Per-cell metalness map for the facade atlas (shutters / frames are metallic). */
+function atlasMetalness(src: HTMLCanvasElement): HTMLCanvasElement {
+  return perCell(src, (cell) => {
+    const [c, g] = makeCanvas(ATLAS_CELL, ATLAS_CELL);
+    g.drawImage(cell, 0, 0);
+    const img = g.getImageData(0, 0, ATLAS_CELL, ATLAS_CELL);
+    const d = img.data;
+    for (let i = 0; i < d.length; i += 4) {
+      const lum = (d[i] * 0.299 + d[i + 1] * 0.587 + d[i + 2] * 0.114) / 255;
+      // bright, neutral, low-saturation pixels read as painted steel
+      const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+      const metal = lum > 0.55 && sat < 26 ? 0.75 : 0.04;
+      const v = Math.round(metal * 255);
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    g.putImageData(img, 0, 0);
+    return c;
+  });
+}
+
+/** Per-cell ambient occlusion map for the facade atlas. */
+function atlasAO(src: HTMLCanvasElement): HTMLCanvasElement {
+  return perCell(src, (cell) => aoCanvas(cell, 1.1));
+}
+
 const FONT_DEVA = "'Noto Sans Devanagari','Nirmala UI','Mangal','Kohinoor Devanagari','Arial Unicode MS',sans-serif";
 const FONT_UI = "Impact,'Arial Black','Noto Sans',Arial,sans-serif";
 
@@ -330,9 +477,127 @@ function railCanvas(): HTMLCanvasElement {
   return c;
 }
 
+/** Exposed red brick: classic UP masonry with lime mortar and patchy whitewash. */
+function brickCanvas(): HTMLCanvasElement {
+  const [c, g] = makeCanvas(256, 256);
+  const r = prng(41);
+  g.fillStyle = '#9a8f80'; // mortar
+  g.fillRect(0, 0, 256, 256);
+  const rows = 16;
+  const bh = 256 / rows;
+  for (let row = 0; row < rows; row++) {
+    const off = row % 2 ? 32 : 0;
+    for (let col = -1; col < 8; col++) {
+      const x = col * 32 + off + 1.5;
+      const y = row * bh + 1.5;
+      const v = 120 + r() * 60;
+      g.fillStyle = `rgb(${v | 0},${((v * 0.62) | 0)},${((v * 0.48) | 0)})`;
+      g.fillRect(x, y, 29, bh - 3);
+      // per-brick tonal variation
+      g.fillStyle = `rgba(${r() < 0.5 ? 255 : 0},${r() < 0.5 ? 240 : 0},${r() < 0.5 ? 220 : 0},${0.04 + r() * 0.08})`;
+      g.fillRect(x, y, 29, bh - 3);
+    }
+  }
+  // patches of whitewash / lime wash flaking off
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle = `rgba(232,228,214,${0.12 + r() * 0.22})`;
+    g.beginPath();
+    g.ellipse(r() * 256, r() * 256, 16 + r() * 40, 10 + r() * 26, r() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // soot and damp streaks
+  for (let i = 0; i < 6; i++) {
+    g.fillStyle = `rgba(40,36,32,${0.06 + r() * 0.1})`;
+    g.fillRect(r() * 256, r() * 256, 6 + r() * 20, 30 + r() * 90);
+  }
+  return c;
+}
+
+/** Terracotta / clay block (jhar-ul-thook) masonry with sandy joints. */
+function terracottaCanvas(): HTMLCanvasElement {
+  const [c, g] = makeCanvas(256, 256);
+  const r = prng(53);
+  g.fillStyle = '#b9a68c';
+  g.fillRect(0, 0, 256, 256);
+  const rows = 12;
+  const bh = 256 / rows;
+  for (let row = 0; row < rows; row++) {
+    const off = row % 2 ? 42 : 0;
+    for (let col = -1; col < 7; col++) {
+      const x = col * 42 + off + 2;
+      const y = row * bh + 2;
+      const v = 150 + r() * 55;
+      g.fillStyle = `rgb(${v | 0},${((v * 0.62) | 0)},${((v * 0.45) | 0)})`;
+      g.fillRect(x, y, 38, bh - 4);
+      g.fillStyle = `rgba(0,0,0,${0.05 + r() * 0.1})`;
+      g.fillRect(x, y + bh - 8, 38, 6);
+    }
+  }
+  // dust film
+  for (let i = 0; i < 2200; i++) {
+    const v = (170 + r() * 60) | 0;
+    g.fillStyle = `rgba(${v},${v - 12},${v - 26},${0.1 + r() * 0.2})`;
+    g.fillRect(r() * 256, r() * 256, 1 + r() * 2, 1 + r() * 2);
+  }
+  return c;
+}
+
+/** Railway ballast: crushed stone between the sleepers. */
+function ballastCanvas(): HTMLCanvasElement {
+  const [c, g] = makeCanvas(256, 256);
+  const r = prng(67);
+  g.fillStyle = '#6b6459';
+  g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 5200; i++) {
+    const v = (78 + r() * 90) | 0;
+    g.fillStyle = `rgba(${v},${v - 6},${v - 16},${0.35 + r() * 0.45})`;
+    g.beginPath();
+    g.ellipse(r() * 256, r() * 256, 1.6 + r() * 3.4, 1.4 + r() * 2.8, r() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  // oil stains and rust dust
+  for (let i = 0; i < 10; i++) {
+    g.fillStyle = `rgba(48,40,34,${0.08 + r() * 0.12})`;
+    g.beginPath();
+    g.ellipse(r() * 256, r() * 256, 10 + r() * 34, 6 + r() * 20, r() * 3, 0, Math.PI * 2);
+    g.fill();
+  }
+  return c;
+}
+
+/** Corrugated galvanised tin / asbestos cement sheet (roofs and awnings). */
+function corrugatedCanvas(): HTMLCanvasElement {
+  const [c, g] = makeCanvas(256, 256);
+  const r = prng(79);
+  g.fillStyle = '#8d9298';
+  g.fillRect(0, 0, 256, 256);
+  // corrugation ridges
+  for (let x = 0; x < 256; x += 16) {
+    const grad = g.createLinearGradient(x, 0, x + 16, 0);
+    grad.addColorStop(0, 'rgba(0,0,0,0.30)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.22)');
+    grad.addColorStop(0.6, 'rgba(255,255,255,0.08)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.30)');
+    g.fillStyle = grad;
+    g.fillRect(x, 0, 16, 256);
+  }
+  // rust streaks and dust
+  for (let i = 0; i < 26; i++) {
+    g.fillStyle = `rgba(${120 + r() * 40 | 0},${70 + r() * 30 | 0},${40 + r() * 20 | 0},${0.12 + r() * 0.25})`;
+    g.fillRect(r() * 256, r() * 256, 3 + r() * 12, 20 + r() * 120);
+  }
+  for (let i = 0; i < 1400; i++) {
+    const v = (120 + r() * 60) | 0;
+    g.fillStyle = `rgba(${v},${v},${v - 4},${0.06 + r() * 0.14})`;
+    g.fillRect(r() * 256, r() * 256, 1 + r() * 2, 1 + r() * 2);
+  }
+  return c;
+}
+
 // ---------------------------------------------------------------------------
-// Facade atlas: 4x4 cells of 128px
+// Facade atlas: 8x4 cells of 128px
 //   0..3 windows | 4..9 shop signs | 10..11 corrugated awnings | 12 door | 13 shutter | 14 dark window | 15 stone cladding
+//   16 recessed balcony | 17 tin roof | 18 shop front | 19 window+AC | 20 band | 21 grilled window | 22 skirting | 23 pipe
 // ---------------------------------------------------------------------------
 export const ATLAS = {
   WINDOW0: 0,
@@ -345,13 +610,25 @@ export const ATLAS = {
   SHUTTER: 13,
   DARK_WINDOW: 14,
   STONE: 15,
+  BALCONY: 16,
+  TIN_ROOF: 17,
+  SHOP_FRONT: 18,
+  WINDOW_AC: 19,
+  BAND: 20,
+  WINDOW_GRILL: 21,
+  SKIRTING: 22,
+  PIPE: 23,
 } as const;
 
+/** Facade atlas layout: 8 columns x 4 rows of 128px cells. */
+export const ATLAS_COLS = 8;
+export const ATLAS_ROWS = 4;
+
 export function atlasUV(cell: number): [number, number, number, number] {
-  const col = cell % 4;
-  const row = Math.floor(cell / 4);
-  const u0 = col * 0.25, u1 = u0 + 0.25;
-  const v1 = 1 - row * 0.25, v0 = v1 - 0.25;
+  const col = cell % ATLAS_COLS;
+  const row = Math.floor(cell / ATLAS_COLS);
+  const u0 = col / ATLAS_COLS, u1 = u0 + 1 / ATLAS_COLS;
+  const v1 = 1 - row / ATLAS_ROWS, v0 = v1 - 1 / ATLAS_ROWS;
   return [u0, v0, u1, v1];
 }
 
@@ -444,11 +721,11 @@ function paintSignCell(g: CanvasRenderingContext2D, x: number, y: number, cell: 
 }
 
 function facadeCanvases(): { map: HTMLCanvasElement; emissive: HTMLCanvasElement } {
-  const [c, g] = makeCanvas(512, 512);
-  const [e, eg] = makeCanvas(512, 512);
+  const [c, g] = makeCanvas(1024, 512);
+  const [e, eg] = makeCanvas(1024, 512);
   eg.fillStyle = '#000';
-  eg.fillRect(0, 0, 512, 512);
-  const cellXY = (cell: number): [number, number] => [(cell % 4) * 128, Math.floor(cell / 4) * 128];
+  eg.fillRect(0, 0, 1024, 512);
+  const cellXY = (cell: number): [number, number] => [(cell % ATLAS_COLS) * 128, Math.floor(cell / ATLAS_COLS) * 128];
 
   // windows 0..3
   for (let i = 0; i < 4; i++) {
@@ -551,6 +828,149 @@ function facadeCanvases(): { map: HTMLCanvasElement; emissive: HTMLCanvasElement
       }
     }
   }
+  // 16 recessed balcony: shaded opening with a slab and a painted railing
+  {
+    const [x, y] = cellXY(ATLAS.BALCONY);
+    g.fillStyle = '#4a4238';
+    g.fillRect(x, y, 128, 128);
+    // recess (dark interior)
+    const grad = g.createLinearGradient(x, y, x, y + 128);
+    grad.addColorStop(0, 'rgba(0,0,0,0.65)');
+    grad.addColorStop(0.6, 'rgba(0,0,0,0.35)');
+    grad.addColorStop(1, 'rgba(0,0,0,0.12)');
+    g.fillStyle = grad;
+    g.fillRect(x + 10, y + 16, 108, 100);
+    // slab
+    g.fillStyle = '#cfc7b6';
+    g.fillRect(x + 4, y + 100, 120, 12);
+    g.fillStyle = 'rgba(0,0,0,0.25)';
+    g.fillRect(x + 4, y + 110, 120, 5);
+    // railing bars
+    g.fillStyle = '#e6e0d2';
+    for (let i = 0; i < 9; i++) g.fillRect(x + 12 + i * 13, y + 24, 5, 76);
+    g.fillRect(x + 8, y + 22, 112, 6);
+  }
+  // 17 corrugated tin / asbestos roof sheet
+  {
+    const [x, y] = cellXY(ATLAS.TIN_ROOF);
+    g.fillStyle = '#9aa0a4';
+    g.fillRect(x, y, 128, 128);
+    for (let i = 0; i < 16; i++) {
+      const grad = g.createLinearGradient(x + i * 8, 0, x + i * 8 + 8, 0);
+      grad.addColorStop(0, 'rgba(0,0,0,0.34)');
+      grad.addColorStop(0.4, 'rgba(255,255,255,0.26)');
+      grad.addColorStop(1, 'rgba(0,0,0,0.34)');
+      g.fillStyle = grad;
+      g.fillRect(x + i * 8, y, 8, 128);
+    }
+    // rust patches
+    const r = prng(211);
+    for (let i = 0; i < 16; i++) {
+      g.fillStyle = `rgba(${130 + r() * 40 | 0},${72 + r() * 26 | 0},${40 + r() * 18 | 0},${0.12 + r() * 0.2})`;
+      g.fillRect(x + r() * 120, y + r() * 120, 4 + r() * 18, 6 + r() * 40);
+    }
+  }
+  // 18 shop front: rolling shutter with a Hindi + English board above
+  {
+    const [x, y] = cellXY(ATLAS.SHOP_FRONT);
+    g.fillStyle = '#c8c4bc';
+    g.fillRect(x, y, 128, 128);
+    // board
+    g.fillStyle = '#144a8c';
+    g.fillRect(x + 4, y + 4, 120, 34);
+    g.strokeStyle = '#f0c429';
+    g.lineWidth = 3;
+    g.strokeRect(x + 7, y + 7, 114, 28);
+    fitText(g, 'किराना', x + 64, y + 21, 104, 22, FONT_DEVA, '#ffffff', 'rgba(0,0,0,0.4)');
+    // shutter
+    for (let i = 0; i < 12; i++) {
+      const v = 120 + (i % 2) * 26;
+      g.fillStyle = `rgb(${v},${v},${v + 4})`;
+      g.fillRect(x, y + 40 + i * 7, 128, 7);
+      g.fillStyle = 'rgba(0,0,0,0.3)';
+      g.fillRect(x, y + 40 + i * 7 + 5, 128, 2);
+    }
+    g.fillStyle = 'rgba(0,0,0,0.4)';
+    g.fillRect(x, y + 122, 128, 6);
+  }
+  // 19 window with an AC condenser below it
+  {
+    const [x, y] = cellXY(ATLAS.WINDOW_AC);
+    paintWindowCell(g, x, y, 0);
+    g.fillStyle = '#d9d9d4';
+    g.fillRect(x + 34, y + 96, 58, 28);
+    g.fillStyle = '#8b9095';
+    for (let i = 0; i < 6; i++) g.fillRect(x + 38, y + 99 + i * 4, 50, 2);
+    g.fillStyle = 'rgba(0,0,0,0.25)';
+    g.fillRect(x + 34, y + 120, 58, 4);
+  }
+  // 20 painted band / cornice strip
+  {
+    const [x, y] = cellXY(ATLAS.BAND);
+    g.fillStyle = '#dcd6c6';
+    g.fillRect(x, y, 128, 128);
+    g.fillStyle = 'rgba(0,0,0,0.16)';
+    g.fillRect(x, y + 96, 128, 32);
+    g.fillStyle = 'rgba(255,255,255,0.2)';
+    g.fillRect(x, y, 128, 18);
+    const r = prng(233);
+    for (let i = 0; i < 900; i++) {
+      const v = (200 + r() * 40) | 0;
+      g.fillStyle = `rgba(${v},${v - 6},${v - 14},${0.06 + r() * 0.12})`;
+      g.fillRect(r() * 128, r() * 128, 1 + r() * 2, 1 + r() * 2);
+    }
+  }
+  // 21 grilled window with a curtain
+  {
+    const [x, y] = cellXY(ATLAS.WINDOW_GRILL);
+    paintWindowCell(g, x, y, 2);
+    g.fillStyle = 'rgba(28,28,30,0.8)';
+    for (let i = 1; i < 5; i++) g.fillRect(x + 22 + (84 / 5) * i - 1.5, y + 24, 3, 78);
+    g.fillRect(x + 22, y + 62, 84, 3);
+  }
+  // 22 marble / tile skirting
+  {
+    const [x, y] = cellXY(ATLAS.SKIRTING);
+    const r = prng(251);
+    g.fillStyle = '#cfc9bd';
+    g.fillRect(x, y, 128, 128);
+    for (let row = 0; row < 4; row++) {
+      for (let col = 0; col < 4; col++) {
+        const off = row % 2 ? 16 : 0;
+        const v = 200 + r() * 30;
+        g.fillStyle = `rgb(${v | 0},${(v - 4) | 0},${(v - 12) | 0})`;
+        g.fillRect(x + col * 32 + off, y + row * 32, 30, 30);
+      }
+    }
+    g.strokeStyle = 'rgba(0,0,0,0.18)';
+    g.lineWidth = 2;
+    for (let i = 0; i <= 4; i++) {
+      g.beginPath(); g.moveTo(x, y + i * 32); g.lineTo(x + 128, y + i * 32); g.stroke();
+      g.beginPath(); g.moveTo(x + i * 32, y); g.lineTo(x + i * 32, y + 128); g.stroke();
+    }
+  }
+  // 23 down pipe + bracket
+  {
+    const [x, y] = cellXY(ATLAS.PIPE);
+    g.fillStyle = '#cfc9bd';
+    g.fillRect(x, y, 128, 128);
+    g.fillStyle = '#a8a49c';
+    g.fillRect(x + 54, y, 20, 128);
+    g.fillStyle = 'rgba(255,255,255,0.28)';
+    g.fillRect(x + 57, y, 5, 128);
+    g.fillStyle = 'rgba(0,0,0,0.3)';
+    g.fillRect(x + 70, y, 4, 128);
+    // brackets
+    g.fillStyle = '#7f7b74';
+    g.fillRect(x + 48, y + 26, 32, 8);
+    g.fillRect(x + 48, y + 88, 32, 8);
+    // rust
+    const r = prng(263);
+    for (let i = 0; i < 10; i++) {
+      g.fillStyle = `rgba(${130 + r() * 30 | 0},${74 + r() * 20 | 0},${42 + r() * 14 | 0},${0.1 + r() * 0.2})`;
+      g.fillRect(x + 54 + r() * 18, y + r() * 120, 2 + r() * 5, 4 + r() * 20);
+    }
+  }
   return { map: c, emissive: e };
 }
 
@@ -626,104 +1046,218 @@ function createWaterMaterial(): THREE.ShaderMaterial {
 // Public material set
 // ---------------------------------------------------------------------------
 export interface Materials {
+  /** dusty asphalt road surface */
   road: THREE.MeshStandardMaterial;
+  /** concrete kerbs, sidewalks, bridges, junctions */
   concrete: THREE.MeshStandardMaterial;
+  /** plastered / painted stucco facades */
   wall: THREE.MeshStandardMaterial;
+  /** exposed brick facades */
+  brick: THREE.MeshStandardMaterial;
+  /** terracotta / clay block facades */
+  terracotta: THREE.MeshStandardMaterial;
+  /** facade detail atlas (windows, signs, awnings, doors, shutters) */
   detail: THREE.MeshStandardMaterial;
+  /** flat concrete roof caps */
   roof: THREE.MeshStandardMaterial;
+  /** corrugated tin / asbestos cement roofing */
+  corrugated: THREE.MeshStandardMaterial;
+  /** grass and park ground */
   grass: THREE.MeshStandardMaterial;
+  /** base ground under everything */
   ground: THREE.MeshStandardMaterial;
+  /** railway sleepers and rails */
   rail: THREE.MeshStandardMaterial;
+  /** crushed stone railway ballast */
+  ballast: THREE.MeshStandardMaterial;
   water: THREE.ShaderMaterial;
   canopy: THREE.MeshStandardMaterial;
   trunk: THREE.MeshStandardMaterial;
   metal: THREE.MeshStandardMaterial;
 }
 
+/**
+ * Build a complete PBR texture set (albedo + normal + roughness + metalness +
+ * ambient occlusion) out of one procedural albedo canvas. Every surface in
+ * the world is generated this way so materials respond correctly to the sun,
+ * the sky environment and the street lights.
+ */
+interface PbrOptions {
+  /** normal map strength (Sobel gain) */
+  normalStrength?: number;
+  /** roughness range remapped from the albedo luminance */
+  roughLo?: number;
+  roughHi?: number;
+  /** constant metalness (0 for dielectrics) */
+  metal?: number;
+  /** uv repeat */
+  repeat?: number;
+  /** AO strength */
+  aoStrength?: number;
+}
+
+function pbrSet(albedo: HTMLCanvasElement, opts: PbrOptions = {}): {
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  metalnessMap: THREE.CanvasTexture;
+  aoMap: THREE.CanvasTexture;
+} {
+  const repeat = opts.repeat ?? 1;
+  return {
+    map: tex(albedo, true, repeat, repeat),
+    normalMap: tex(normalCanvas(albedo, opts.normalStrength ?? 2.4), false, repeat, repeat),
+    roughnessMap: tex(grayCanvas(albedo, opts.roughLo ?? 0.6, opts.roughHi ?? 1.0, 7), false, repeat, repeat),
+    metalnessMap: tex(flatCanvas(opts.metal ?? 0), false, repeat, repeat),
+    aoMap: tex(aoCanvas(albedo, opts.aoStrength ?? 1.0), false, repeat, repeat),
+  };
+}
+
 export function createMaterials(): Materials {
-  // --- road ---
+  // --- road: dusty asphalt -------------------------------------------------
   const asphalt = asphaltCanvas();
+  const roadPbr = pbrSet(asphalt, { normalStrength: 2.0, roughLo: 0.62, roughHi: 1.0, metal: 0.0 });
   const road = new THREE.MeshStandardMaterial({
-    map: tex(asphalt, true),
-    bumpMap: tex(grayCanvas(asphalt, 0.2, 0.8, 5), false),
-    roughnessMap: tex(grayCanvas(asphalt, 0.7, 1.0, 9), false),
-    roughness: 0.92,
-    metalness: 0.02,
-    bumpScale: 0.025,
-  });
-  // --- concrete ---
-  const conc = concreteCanvas();
-  const concrete = new THREE.MeshStandardMaterial({
-    map: tex(conc, true),
-    bumpMap: tex(grayCanvas(conc, 0.2, 0.8, 13), false),
-    roughnessMap: tex(grayCanvas(conc, 0.75, 1.0, 17), false),
-    roughness: 0.95,
-    metalness: 0.0,
-    bumpScale: 0.02,
-    vertexColors: true,
-  });
-  // --- wall (stucco + brick patches); ExtrudeGeometry gives raw meter UVs -> repeat scale ---
-  const stucco = stuccoCanvas();
-  const wall = new THREE.MeshStandardMaterial({
-    map: tex(stucco, true, 1 / 3.4, 1 / 3.4),
-    bumpMap: tex(grayCanvas(stucco, 0.2, 0.8, 19), false, 1 / 3.4, 1 / 3.4),
-    roughnessMap: tex(grayCanvas(stucco, 0.7, 1.0, 21), false, 1 / 3.4, 1 / 3.4),
+    ...roadPbr,
+    normalScale: new THREE.Vector2(0.6, 0.6),
     roughness: 0.94,
     metalness: 0.0,
-    bumpScale: 0.03,
+    envMapIntensity: 0.55,
+  });
+  // --- concrete ------------------------------------------------------------
+  const conc = concreteCanvas();
+  const concPbr = pbrSet(conc, { normalStrength: 2.2, roughLo: 0.68, roughHi: 1.0, metal: 0.0 });
+  const concrete = new THREE.MeshStandardMaterial({
+    ...concPbr,
+    normalScale: new THREE.Vector2(0.7, 0.7),
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.45,
     vertexColors: true,
   });
-  // --- facade detail atlas (windows, signs, awnings, doors, shutters) ---
+  // --- wall (stucco + painted plaster); ExtrudeGeometry gives raw meter UVs -> repeat scale ---
+  const stucco = stuccoCanvas();
+  const stuccoPbr = pbrSet(stucco, { normalStrength: 2.6, roughLo: 0.62, roughHi: 1.0, metal: 0.0, repeat: 1 / 3.4 });
+  const wall = new THREE.MeshStandardMaterial({
+    ...stuccoPbr,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.95,
+    metalness: 0.0,
+    envMapIntensity: 0.4,
+    vertexColors: true,
+  });
+  // --- exposed brick -------------------------------------------------------
+  const brick = brickCanvas();
+  const brickPbr = pbrSet(brick, { normalStrength: 3.4, roughLo: 0.7, roughHi: 1.0, metal: 0.0, repeat: 1 / 3.4 });
+  const brickMat = new THREE.MeshStandardMaterial({
+    ...brickPbr,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.97,
+    metalness: 0.0,
+    envMapIntensity: 0.35,
+    vertexColors: true,
+  });
+  // --- terracotta / clay block ---------------------------------------------
+  const terracotta = terracottaCanvas();
+  const terraPbr = pbrSet(terracotta, { normalStrength: 3.0, roughLo: 0.68, roughHi: 1.0, metal: 0.0, repeat: 1 / 3.4 });
+  const terracottaMat = new THREE.MeshStandardMaterial({
+    ...terraPbr,
+    normalScale: new THREE.Vector2(0.9, 0.9),
+    roughness: 0.96,
+    metalness: 0.0,
+    envMapIntensity: 0.4,
+    vertexColors: true,
+  });
+  // --- facade detail atlas (windows, signs, awnings, doors, shutters) -------
   const facade = facadeCanvases();
   const detail = new THREE.MeshStandardMaterial({
     map: tex(facade.map, true),
+    normalMap: tex(atlasNormal(facade.map, 2.2), false),
+    roughnessMap: tex(atlasRoughness(facade.map), false),
+    metalnessMap: tex(atlasMetalness(facade.map), false),
+    aoMap: tex(atlasAO(facade.map), false),
     emissiveMap: tex(facade.emissive, true),
     emissive: new THREE.Color(0xffffff),
     emissiveIntensity: 0.0,
-    roughness: 0.72,
+    normalScale: new THREE.Vector2(0.8, 0.8),
+    roughness: 0.78,
     metalness: 0.05,
+    envMapIntensity: 0.5,
     vertexColors: true,
   });
-  // --- roof / parapets / water tanks ---
+  // --- roof / parapets / water tanks ----------------------------------------
   const rc = roofCanvas();
+  const roofPbr = pbrSet(rc, { normalStrength: 2.0, roughLo: 0.72, roughHi: 1.0, metal: 0.0 });
   const roof = new THREE.MeshStandardMaterial({
-    map: tex(rc, true),
-    bumpMap: tex(grayCanvas(rc, 0.2, 0.8, 23), false),
-    roughness: 0.95,
+    ...roofPbr,
+    normalScale: new THREE.Vector2(0.6, 0.6),
+    roughness: 0.96,
     metalness: 0.0,
-    bumpScale: 0.02,
+    envMapIntensity: 0.4,
   });
-  // --- grass / parks ---
-  const gc = grassCanvas();
-  const grass = new THREE.MeshStandardMaterial({
-    map: tex(gc, true, 0.22, 0.22),
-    roughness: 1.0,
+  // --- corrugated tin / asbestos roofing ------------------------------------
+  const corr = corrugatedCanvas();
+  const corrPbr = pbrSet(corr, { normalStrength: 3.6, roughLo: 0.34, roughHi: 0.78, metal: 0.72 });
+  const corrugated = new THREE.MeshStandardMaterial({
+    ...corrPbr,
+    normalScale: new THREE.Vector2(1.1, 1.1),
+    roughness: 0.55,
+    metalness: 0.72,
+    envMapIntensity: 0.85,
     vertexColors: true,
   });
-  // --- base ground under everything ---
-  const gdc = groundCanvas();
-  const ground = new THREE.MeshStandardMaterial({
-    map: tex(gdc, true, 900, 900),
+  // --- grass / parks ---------------------------------------------------------
+  const gc = grassCanvas();
+  const grassPbr = pbrSet(gc, { normalStrength: 2.2, roughLo: 0.85, roughHi: 1.0, metal: 0.0, repeat: 0.22 });
+  const grass = new THREE.MeshStandardMaterial({
+    ...grassPbr,
+    normalScale: new THREE.Vector2(0.5, 0.5),
     roughness: 1.0,
     metalness: 0.0,
+    envMapIntensity: 0.35,
+    vertexColors: true,
   });
-  // --- railway ---
+  // --- base ground under everything -------------------------------------------
+  const gdc = groundCanvas();
+  const groundPbr = pbrSet(gdc, { normalStrength: 1.8, roughLo: 0.8, roughHi: 1.0, metal: 0.0, repeat: 900 });
+  const ground = new THREE.MeshStandardMaterial({
+    ...groundPbr,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 1.0,
+    metalness: 0.0,
+    envMapIntensity: 0.4,
+  });
+  // --- railway ----------------------------------------------------------------
   const rlc = railCanvas();
+  const railPbr = pbrSet(rlc, { normalStrength: 2.4, roughLo: 0.35, roughHi: 0.92, metal: 0.55 });
   const rail = new THREE.MeshStandardMaterial({
-    map: tex(rlc, true),
-    bumpMap: tex(grayCanvas(rlc, 0.2, 0.8, 29), false),
-    roughness: 0.9,
-    metalness: 0.25,
-    bumpScale: 0.05,
+    ...railPbr,
+    normalScale: new THREE.Vector2(0.75, 0.75),
+    roughness: 0.78,
+    metalness: 0.45,
+    envMapIntensity: 0.7,
   });
-  // --- water ---
+  // --- ballast ----------------------------------------------------------------
+  const blc = ballastCanvas();
+  const ballastPbr = pbrSet(blc, { normalStrength: 3.2, roughLo: 0.72, roughHi: 1.0, metal: 0.0 });
+  const ballast = new THREE.MeshStandardMaterial({
+    ...ballastPbr,
+    normalScale: new THREE.Vector2(1.0, 1.0),
+    roughness: 0.98,
+    metalness: 0.0,
+    envMapIntensity: 0.35,
+  });
+  // --- water ------------------------------------------------------------------
   const water = createWaterMaterial();
-  // --- vegetation ---
+  // --- vegetation ---------------------------------------------------------------
   const canopy = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0, flatShading: false });
   const trunk = new THREE.MeshStandardMaterial({ color: 0x6a4a30, roughness: 0.95 });
-  // --- street furniture metal ---
-  const metal = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: 0.55, metalness: 0.6 });
-  return { road, concrete, wall, detail, roof, grass, ground, rail, water, canopy, trunk, metal };
+  // --- street furniture metal ---------------------------------------------------
+  const metal = new THREE.MeshStandardMaterial({ color: 0x8d949b, roughness: 0.42, metalness: 0.85, envMapIntensity: 1.0 });
+  return {
+    road, concrete, wall, brick: brickMat, terracotta: terracottaMat, detail, roof, corrugated,
+    grass, ground, rail, ballast, water, canopy, trunk, metal,
+  };
 }
 
 /** Sun-facing sky helpers shared by the sky dome and the water shader. */
@@ -734,10 +1268,14 @@ export function setTextureAnisotropy(mats: Materials, max: number): void {
     const mm = m as THREE.MeshStandardMaterial;
     if (mm.map) list.push(mm.map);
     if (mm.bumpMap) list.push(mm.bumpMap);
+    if (mm.normalMap) list.push(mm.normalMap);
     if (mm.roughnessMap) list.push(mm.roughnessMap);
+    if (mm.metalnessMap) list.push(mm.metalnessMap);
+    if (mm.aoMap) list.push(mm.aoMap);
     if (mm.emissiveMap) list.push(mm.emissiveMap);
   };
-  push(mats.road); push(mats.concrete); push(mats.wall); push(mats.detail); push(mats.roof);
-  push(mats.grass); push(mats.ground); push(mats.rail);
+  push(mats.road); push(mats.concrete); push(mats.wall); push(mats.brick); push(mats.terracotta);
+  push(mats.detail); push(mats.roof); push(mats.corrugated); push(mats.grass); push(mats.ground);
+  push(mats.rail); push(mats.ballast);
   for (const t of list) t.anisotropy = a;
 }
