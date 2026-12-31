@@ -17,7 +17,8 @@
     "compress:models": "node scripts/compress_models.mjs",
     "verify:models": "node scripts/verify_models.mjs",
     "assets": "npm run copy:decoders && npm run compress:models",
-    "data": "npm run fetch:osm && npm run bake && npm run bake:ground"
+    "data": "npm run fetch:osm && npm run bake && npm run bake:ground",
+    "test": "node --import tsx --test tests/*.test.ts"
   },
   "dependencies": {
     "three": "^0.188.0"
@@ -25,6 +26,7 @@
   "devDependencies": {
     "@gltf-transform/cli": "^4.5.1",
     "@types/three": "^0.188.0",
+    "tsx": "^4.23.18",
     "typescript": "^7.1.2",
     "vite": "^8.4.6"
   }

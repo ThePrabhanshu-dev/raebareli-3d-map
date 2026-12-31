@@ -38,6 +38,41 @@ export class CameraRig {
   private lookZ = 0;
   private lastDragT = 0;
   private shakeAmt = 0;
+  /** optional wall test (x,z) -> true when the point is inside a building */
+  private blocker: ((x: number, z: number) => boolean) | null = null;
+
+  /** Give the rig a wall-collision test so the camera never clips through buildings. */
+  setBlocker(fn: ((x: number, z: number) => boolean) | null): void {
+    this.blocker = fn;
+  }
+
+  /**
+   * Pull a desired camera point toward the look origin until the line of sight
+   * is clear of walls. Returns true when the point was moved.
+   */
+  private clampToWalls(origin: { x: number; y: number; z: number }, p: { x: number; y: number; z: number }): boolean {
+    const blocked = this.blocker;
+    if (!blocked) return false;
+    const dx = p.x - origin.x, dy = p.y - origin.y, dz = p.z - origin.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 1e-4) return false;
+    const step = 0.35;
+    const n = Math.ceil(dist / step);
+    let lastFree = 0;
+    for (let i = 1; i <= n; i++) {
+      const t = i / n;
+      if (blocked(origin.x + dx * t, origin.z + dz * t)) break;
+      lastFree = t;
+    }
+    if (lastFree >= 1) return false;
+    // keep the camera a little in front of the wall and at least 0.7 m from the head
+    const freeDist = Math.max(0.7, dist * lastFree - 0.35);
+    const t = Math.min(1, freeDist / dist);
+    p.x = origin.x + dx * t;
+    p.y = origin.y + dy * t;
+    p.z = origin.z + dz * t;
+    return true;
+  }
 
   constructor(aspect: number) {
     this.camera = new THREE.PerspectiveCamera(62, aspect, 0.25, 7000);
@@ -131,9 +166,9 @@ export class CameraRig {
       yaw = t.inVehicle ? this.heading : t.yaw; // orbit is world-relative around the target
       lookH = 1.4;
       const horiz = dist * Math.cos(pitch);
-      const tx = t.x + Math.sin(this.orbitYaw) * horiz;
-      const tz = t.z + Math.cos(this.orbitYaw) * horiz;
-      const ty = t.y + 1.4 + dist * Math.sin(pitch);
+      const orbitP = { x: t.x + Math.sin(this.orbitYaw) * horiz, y: t.y + 1.4 + dist * Math.sin(pitch), z: t.z + Math.cos(this.orbitYaw) * horiz };
+      this.clampToWalls({ x: t.x, y: t.y + 1.4, z: t.z }, orbitP);
+      const tx = orbitP.x, ty = orbitP.y, tz = orbitP.z;
       if (!this.initialized) { this.curX = tx; this.curY = ty; this.curZ = tz; this.initialized = true; }
       const k = 1 - Math.exp(-dt * (this.mode === 'Orbit' ? 7 : 9));
       this.curX += (tx - this.curX) * k; this.curY += (ty - this.curY) * k; this.curZ += (tz - this.curZ) * k;
@@ -157,21 +192,25 @@ export class CameraRig {
     }
     yaw = this.heading + this.userYaw;
     const horiz = dist * Math.cos(pitch);
-    const tx = t.x - Math.sin(yaw) * horiz;
-    const tz = t.z - Math.cos(yaw) * horiz;
-    let ty = t.y + lookH + dist * Math.sin(pitch);
-    if (ty < 0.6) ty = 0.6;
+    const camP = { x: t.x - Math.sin(yaw) * horiz, y: t.y + lookH + dist * Math.sin(pitch), z: t.z - Math.cos(yaw) * horiz };
+    if (camP.y < 0.6) camP.y = 0.6;
+    const origin = { x: t.x, y: t.y + lookH, z: t.z };
+    this.clampToWalls(origin, camP);
+    const tx = camP.x, ty = camP.y, tz = camP.z;
     if (!this.initialized) { this.curX = tx; this.curY = ty; this.curZ = tz; this.initialized = true; }
-    const k = 1 - Math.exp(-dt * 10);
+    const k = 1 - Math.exp(-dt * (t.inVehicle ? 10 : 30));
     this.curX += (tx - this.curX) * k;
     this.curY += (ty - this.curY) * k;
     this.curZ += (tz - this.curZ) * k;
+    // if the smoothed position ended up inside a wall, snap it back out at once
+    if (this.blocker && this.blocker(this.curX, this.curZ)) { this.curX = tx; this.curY = ty; this.curZ = tz; }
     this.camera.position.set(this.curX, this.curY, this.curZ);
     // look slightly ahead of the target
     const ahead = t.inVehicle ? 1.6 : 0.6;
     const lx = t.x + Math.sin(this.heading) * ahead;
     const lz = t.z + Math.cos(this.heading) * ahead;
-    const lk = 1 - Math.exp(-dt * 14);
+    // on foot the look point tracks the player exactly (camera stays steady while strafing)
+    const lk = t.inVehicle ? 1 - Math.exp(-dt * 14) : 1;
     this.lookX += (lx - this.lookX) * lk;
     this.lookY += (t.y + lookH - this.lookY) * lk;
     this.lookZ += (lz - this.lookZ) * lk;

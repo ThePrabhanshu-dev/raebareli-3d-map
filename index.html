@@ -120,6 +120,17 @@
                 <tr><td>Esc</td><td>Pause / quality menu</td></tr>
                 <tr><td>Mouse drag</td><td>Look around / orbit camera</td></tr>
               </table>
+              <h3>Camera &amp; look</h3>
+              <div class="set-row">
+                <label for="set-sens">Look sensitivity</label>
+                <input id="set-sens" type="range" min="0.3" max="2.5" step="0.1" value="1" />
+                <span id="set-sens-val">1.0×</span>
+              </div>
+              <div class="btn-row">
+                <button id="btn-invert-y" class="q-btn">Invert Y: Off</button>
+                <button id="btn-pointer-lock" class="q-btn">Mouse lock: Off</button>
+                <button id="btn-help" class="q-btn">Controls help (F1)</button>
+              </div>
               <h3>Accessibility</h3>
               <div class="btn-row">
                 <button id="btn-colorblind" class="q-btn">Colorblind: Off</button>
@@ -136,6 +147,60 @@
             </section>
           </div>
           <button id="btn-resume" class="play-btn small">RESUME</button>
+        </div>
+      </div>
+
+      <!-- ===================== Controls help (F1) ===================== -->
+      <div id="help" class="overlay hidden">
+        <div class="panel help-panel">
+          <div class="panel-head">
+            <h2>Controls <span>HELP</span></h2>
+            <button id="help-close" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <div class="help-grid">
+            <section>
+              <h3>Keyboard &amp; mouse</h3>
+              <table class="keys">
+                <tr><td>W A S D / Arrows</td><td>Move on foot · throttle, brake and steer while driving</td></tr>
+                <tr><td>Space</td><td>Jump on foot · handbrake while driving</td></tr>
+                <tr><td>Shift</td><td>Sprint on foot · nitro while driving</td></tr>
+                <tr><td>X / Left click</td><td>Punch on foot</td></tr>
+                <tr><td>F or E</td><td>Enter the nearest vehicle · exit (you step out on the right)</td></tr>
+                <tr><td>H</td><td>Horn · police siren</td></tr>
+                <tr><td>R</td><td>Flip vehicle upright · unstuck on foot</td></tr>
+                <tr><td>V</td><td>Camera: Chase · Close · Hood · Orbit</td></tr>
+                <tr><td>Mouse drag</td><td>Look around. On foot the camera only turns when you drag</td></tr>
+                <tr><td>T</td><td>Cycle time of day</td></tr>
+                <tr><td>G</td><td>Search, teleport and set the A* GPS route</td></tr>
+                <tr><td>Y</td><td>Rain on / off</td></tr>
+                <tr><td>P</td><td>FPS and debug overlay</td></tr>
+                <tr><td>F1 or /</td><td>This help screen</td></tr>
+                <tr><td>Esc</td><td>Pause · graphics, sound, controls and key bindings</td></tr>
+              </table>
+            </section>
+            <section>
+              <h3>Phone &amp; tablet</h3>
+              <table class="keys">
+                <tr><td>Left stick</td><td>Walk in any direction · steer and drive (analog, the further you push the faster you go)</td></tr>
+                <tr><td>Right side drag</td><td>Look around the camera</td></tr>
+                <tr><td>PUNCH / JUMP</td><td>Actions on foot (JUMP becomes DRIFT while driving)</td></tr>
+                <tr><td>ENTER / EXIT</td><td>Get in or out of a vehicle</td></tr>
+                <tr><td>NITRO · CAM · GPS</td><td>Boost · change camera · open the map search</td></tr>
+              </table>
+              <h3>Gamepad (standard mapping)</h3>
+              <table class="keys">
+                <tr><td>Left stick</td><td>Move · steer (analog)</td></tr>
+                <tr><td>Right stick</td><td>Look around the camera</td></tr>
+                <tr><td>A</td><td>Jump · handbrake</td></tr>
+                <tr><td>B / X</td><td>Punch · enter or exit vehicle</td></tr>
+                <tr><td>Y / LB / RB</td><td>Camera · horn · sprint or nitro</td></tr>
+                <tr><td>D-pad</td><td>Move · steer</td></tr>
+                <tr><td>Back / Start</td><td>Search and GPS · pause</td></tr>
+              </table>
+              <p class="muted">Sensitivity, invert-Y and mouse lock are in the pause menu (Esc).</p>
+            </section>
+          </div>
+          <button id="help-ok" class="play-btn small">GOT IT</button>
         </div>
       </div>
 

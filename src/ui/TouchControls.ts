@@ -33,6 +33,9 @@ export class TouchControls {
       if (l > radius) { dx = (dx / l) * radius; dy = (dy / l) * radius; }
       this.knob.style.transform = `translate(${dx}px, ${dy}px)`;
       const nx = dx / radius, ny = dy / radius;
+      // analog axis for smooth walking / driving
+      this.input.setAnalog(nx, -ny);
+      // digital keys for the same direction (thresholded, with the correct signs)
       this.setKey('KeyD', nx > 0.32);
       this.setKey('KeyA', nx < -0.32);
       this.setKey('KeyS', ny > 0.32);
@@ -41,6 +44,7 @@ export class TouchControls {
     const reset = (): void => {
       this.activeId = -1;
       this.knob.style.transform = 'translate(0px, 0px)';
+      this.input.setAnalog(0, 0);
       for (const k of [...this.held]) this.setKey(k, false);
     };
     this.stick.addEventListener('pointerdown', (e) => {

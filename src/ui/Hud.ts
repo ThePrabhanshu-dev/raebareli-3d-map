@@ -56,6 +56,11 @@ export class Hud {
   private searchHint = $('search-hint');
   // pause
   private pauseOverlay = $('pause');
+  // help + look settings
+  private helpOverlay = $('help');
+  private lookSens = 1;
+  private invertY = false;
+  private pointerLock = false;
   private qualityInfo = $('quality-info');
   private pauseStats = $('pause-stats');
   private btnMute = $('btn-mute');
@@ -85,6 +90,7 @@ export class Hud {
   onRestartMission: (() => void) | null = null;
   onTimePick: ((presetIndex: number) => void) | null = null;
   onSteerPick: ((mode: string) => void) | null = null;
+  onLookSettings: ((sens: number, invertY: boolean, pointerLock: boolean) => void) | null = null;
 
   constructor() {
     // wanted star glyphs
@@ -209,6 +215,61 @@ export class Hud {
       }
       if (status) status.textContent = 'Key bindings reset.';
     });
+
+    // ---- camera look settings + controls help ----
+    try {
+      const raw = localStorage.getItem('up33_look');
+      if (raw) {
+        const o = JSON.parse(raw) as { sens?: unknown; invertY?: unknown; pointerLock?: unknown };
+        if (typeof o.sens === 'number' && Number.isFinite(o.sens)) this.lookSens = Math.max(0.3, Math.min(2.5, o.sens));
+        this.invertY = o.invertY === true;
+        this.pointerLock = o.pointerLock === true;
+      }
+    } catch { /* ignore */ }
+    const sensInput = document.getElementById('set-sens') as HTMLInputElement | null;
+    const sensVal = document.getElementById('set-sens-val');
+    const invertBtn = document.getElementById('btn-invert-y') as HTMLButtonElement | null;
+    const lockBtn = document.getElementById('btn-pointer-lock') as HTMLButtonElement | null;
+    const refreshLook = (): void => {
+      if (sensInput) sensInput.value = String(this.lookSens);
+      if (sensVal) sensVal.textContent = `${this.lookSens.toFixed(1)}×`;
+      if (invertBtn) invertBtn.textContent = `Invert Y: ${this.invertY ? 'On' : 'Off'}`;
+      if (lockBtn) lockBtn.textContent = `Mouse lock: ${this.pointerLock ? 'On' : 'Off'}`;
+      try { localStorage.setItem('up33_look', JSON.stringify({ sens: this.lookSens, invertY: this.invertY, pointerLock: this.pointerLock })); } catch { /* ignore */ }
+      this.onLookSettings?.(this.lookSens, this.invertY, this.pointerLock);
+    };
+    sensInput?.addEventListener('input', () => {
+      this.lookSens = Math.max(0.3, Math.min(2.5, parseFloat(sensInput.value) || 1));
+      refreshLook();
+    });
+    invertBtn?.addEventListener('click', () => { this.invertY = !this.invertY; refreshLook(); });
+    lockBtn?.addEventListener('click', () => { this.pointerLock = !this.pointerLock; refreshLook(); });
+    refreshLook();
+
+    // help overlay
+    const openHelp = (): void => {
+      this.helpOverlay.classList.remove('hidden');
+      this.pauseOverlay.classList.add('hidden');
+    };
+    document.getElementById('btn-help')?.addEventListener('click', openHelp);
+    document.getElementById('help-close')?.addEventListener('click', () => this.closeHelp());
+    document.getElementById('help-ok')?.addEventListener('click', () => this.closeHelp());
+    this.helpOverlay.addEventListener('pointerdown', (e) => { if (e.target === this.helpOverlay) this.closeHelp(); });
+  }
+
+  /** Push the stored look settings into the Input instance (call after Input exists). */
+  applyLookSettings(): void {
+    this.onLookSettings?.(this.lookSens, this.invertY, this.pointerLock);
+  }
+  openHelp(): void {
+    this.helpOverlay.classList.remove('hidden');
+    this.pauseOverlay.classList.add('hidden');
+  }
+  closeHelp(): void {
+    this.helpOverlay.classList.add('hidden');
+  }
+  isHelpOpen(): boolean {
+    return !this.helpOverlay.classList.contains('hidden');
   }
 
   /** Start location shown on the loading screen (e.g. Prabhanshu Shukla's House). */

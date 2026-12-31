@@ -87,6 +87,7 @@ class Game {
   private debugOn = false;
   private cash = 500;
   private steerScale = 1;
+  private steerSmooth = 0;
   private heat = 0;
   private stars = 0;
   private sinceCrime = 0;
@@ -140,6 +141,11 @@ class Game {
       if (raw) this.input.setRemap(JSON.parse(raw));
     } catch { /* ignore */ }
     this.hud.input = this.input;
+    this.hud.onLookSettings = (sens, invertY, pointerLock) => {
+      this.input.setLookSettings(sens, invertY);
+      this.input.setPointerLockEnabled(pointerLock);
+    };
+    this.hud.applyLookSettings();
     this.touch = new TouchControls(this.input);
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
 
@@ -157,6 +163,7 @@ class Game {
     this.landmarks = new Landmarks(this.scene, this.manifest, this.mats);
     this.mgr = new ChunkManager(this.scene, this.manifest, this.mats, BASE);
     setFacadeQuality(this.quality);
+    this.rig.setBlocker((x, z) => this.mgr.hash.pointBlocked(x, z));
     this.landmarks.setTerrainSampler((x, z) => this.mgr.terrainHeightAt(x, z));
     this.landmarks.addColliders(this.mgr.hash);
     this.world = {
@@ -644,6 +651,7 @@ class Game {
     this.player.setVisible(false);
     this.audio.play('enter');
     this.skidPrevValid = false;
+    this.steerSmooth = 0;
     this.applyVehicleQuality();   // the driven car now owns the head-light cookie
     this.hud.setPrompt(null);
     if (this.gpsTarget) this.recomputeGps();
@@ -656,7 +664,8 @@ class Game {
     v.vx = 0; v.vz = 0; v.speed = 0; v.steer = 0;
     v.setRiderVisible(false);
     const r = v.spec.radius + 0.85;
-    const rx = Math.cos(v.yaw), rz = -Math.sin(v.yaw);
+    // the driver steps out on the right-hand side of the vehicle
+    const rx = -Math.cos(v.yaw), rz = Math.sin(v.yaw);
     const pos = { x: v.x + rx * r, z: v.z + rz * r };
     if (this.mgr.hash.pointBlocked(pos.x, pos.z)) {
       pos.x = v.x - rx * r; pos.z = v.z - rz * r;
@@ -667,6 +676,7 @@ class Game {
     this.player.teleport(pos.x, pos.z, v.yaw);
     this.player.y = v.y;
     this.audio.play('exit');
+    this.steerSmooth = 0;
     this.applyVehicleQuality();   // the cookie goes back to no vehicle
     if (this.gpsTarget) this.recomputeGps();
   }
@@ -750,16 +760,23 @@ class Game {
   // ---------------------------------------------------------------------
   // Fixed-step simulation
   // ---------------------------------------------------------------------
-  private readVehicleInput(): VehicleInput {
+  private readVehicleInput(dt: number): VehicleInput {
     const inp = this.input;
+    const ax = inp.analogX, ay = inp.analogY;
+    const stick = Math.abs(ax) > 0.05 || Math.abs(ay) > 0.05;
     const up = inp.any('KeyW', 'ArrowUp');
     const down = inp.any('KeyS', 'ArrowDown');
     const left = inp.any('KeyA', 'ArrowLeft');
     const right = inp.any('KeyD', 'ArrowRight');
+    // Vehicle convention: steer > 0 turns left (yaw increases), so D (right) = -1.
+    // Analog sticks are proportional; keyboard steering ramps in smoothly.
+    const keySteer = (left ? 1 : 0) - (right ? 1 : 0);
+    const target = stick ? -ax : keySteer;
+    this.steerSmooth += (target - this.steerSmooth) * Math.min(1, dt * (stick ? 14 : 8));
     return {
-      throttle: (up ? 1 : 0) - (down ? 1 : 0),
-      // Vehicle convention: steer > 0 turns left (yaw increases). "Strong" pushes past 1 to sharpen the turn.
-      steer: Math.max(-1.3, Math.min(1.3, ((left ? 1 : 0) - (right ? 1 : 0)) * this.steerScale)),
+      throttle: stick && Math.abs(ay) > 0.05 ? Math.max(-1, Math.min(1, ay)) : (up ? 1 : 0) - (down ? 1 : 0),
+      // "Strong" (1.3x) pushes past full lock to sharpen the turn; Soft is 0.7x.
+      steer: Math.max(-1.3, Math.min(1.3, this.steerSmooth * this.steerScale)),
       handbrake: inp.isDown('Space'),
       nitro: inp.any('ShiftLeft', 'ShiftRight'),
     };
@@ -777,7 +794,7 @@ class Game {
     let vehAirborne = false;
     const v = this.driving;
     if (v) {
-      const vin = this.readVehicleInput();
+      const vin = this.readVehicleInput(dt);
       const prevSpeed = Math.abs(v.speed);
       v.update(dt, vin, this.world);
       if (v.contact > 0.35 && this.crashCooldown <= 0) {
@@ -805,8 +822,10 @@ class Game {
       px = v.x; pz = v.z;
       vehAirborne = v.airborne;
     } else {
-      const f = (inp.any('KeyW', 'ArrowUp') ? 1 : 0) - (inp.any('KeyS', 'ArrowDown') ? 1 : 0);
-      const s = (inp.any('KeyD', 'ArrowRight') ? 1 : 0) - (inp.any('KeyA', 'ArrowLeft') ? 1 : 0);
+      const ax = inp.analogX, ay = inp.analogY;
+      const stick = Math.abs(ax) > 0.05 || Math.abs(ay) > 0.05;
+      const f = stick ? Math.max(-1, Math.min(1, ay)) : (inp.any('KeyW', 'ArrowUp') ? 1 : 0) - (inp.any('KeyS', 'ArrowDown') ? 1 : 0);
+      const s = stick ? Math.max(-1, Math.min(1, ax)) : (inp.any('KeyD', 'ArrowRight') ? 1 : 0) - (inp.any('KeyA', 'ArrowLeft') ? 1 : 0);
       const jump = inp.wasPressed('Space');
       if (jump) this.audio.play('jump');
       this.player.update(dt, { forward: f, strafe: s, jump, sprint: inp.any('ShiftLeft', 'ShiftRight') }, camHeading, this.mgr.hash, this.landmarks);
@@ -962,6 +981,7 @@ class Game {
     requestAnimationFrame((t) => this.frame(t));
     const rawDt = Math.min(0.05, Math.max(0.0005, (now - this.last) / 1000));
     this.last = now;
+    this.input.pollGamepad(rawDt);
 
     // quality auto-scaler
     if (this.quality.update(rawDt, now)) {
@@ -979,15 +999,18 @@ class Game {
     if (this.hud.isSearchOpen()) {
       // Hud handles typing; allow Esc to close even when focus was lost
       if (this.input.wasPressed('Escape')) this.hud.closeSearch();
+    } else if (this.hud.isHelpOpen()) {
+      if (this.input.wasPressed('Escape') || this.input.wasPressed('F1') || this.input.wasPressed('Slash')) this.hud.closeHelp();
     } else if (this.input.wasPressed('Escape')) {
       this.setPaused(!this.paused);
     }
-    if (!this.paused) {
+    const uiModal = this.paused || this.hud.isHelpOpen();
+    if (!uiModal) {
       this.handleActionKeys();
     }
 
     // ---- simulation (fixed 1/60 s, max 3 steps per frame) ----
-    if (!this.paused) {
+    if (!uiModal) {
       this.acc += rawDt;
       let steps = 0;
       while (this.acc >= STEP && steps < 3) {
@@ -1028,6 +1051,10 @@ class Game {
     if (inp.wasPressed('KeyF') || inp.wasPressed('KeyE')) this.toggleVehicle();
     if (inp.wasPressed('KeyR')) this.unstuck();
     if (inp.wasPressed('KeyY')) { this.raining = !this.raining; this.effects.setRain(this.raining); this.hud.toast(this.raining ? 'Rain on' : 'Rain off', 1200); }
+    if (inp.wasPressed('F1') || inp.wasPressed('Slash')) {
+      this.hud.openHelp();
+      this.audio.play('click');
+    }
   }
 
   private updateFrame(dt: number, now: number): void {

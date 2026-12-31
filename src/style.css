@@ -382,3 +382,14 @@ body.cb-deuteranopia, body.cb-protanopia, body.cb-tritanopia {
 .keybind-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 #keybind-action { min-width: 160px; }
 #keybind-capture { min-width: 120px; }
+/* Controls help + camera look settings */
+.help-panel { max-width: min(960px, 94vw); width: 94vw; }
+.help-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; overflow-y: auto; max-height: min(62vh, 560px); padding-right: 4px; }
+.help-grid h3 { margin-top: 4px; }
+.set-row { display: flex; align-items: center; gap: 10px; font-size: 13px; margin: 2px 0 8px; }
+.set-row label { min-width: 112px; color: var(--muted); }
+.set-row input[type="range"] { flex: 1; accent-color: var(--gold); min-width: 80px; }
+.set-row span { min-width: 44px; text-align: right; font-weight: 700; color: var(--gold); }
+@media (max-width: 760px) {
+  .help-grid { grid-template-columns: 1fr; max-height: 66vh; }
+}
