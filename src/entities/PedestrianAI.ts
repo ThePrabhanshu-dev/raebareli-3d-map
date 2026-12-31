@@ -201,6 +201,32 @@ export function resetPedestrianModelCache(): void {
   modelBundles.clear();
 }
 
+/**
+ * The models that actually ship with the build.
+ *
+ * `public/models/manifest.json` is written by `npm run compress:models` and
+ * lists every compressed GLB that was published.  Consulting it before we
+ * request a GLB avoids a guaranteed 404 for assets that were never shipped
+ * (the procedural pedestrian is used instead).  A missing / broken manifest
+ * resolves to `null`, which means "unknown" - the direct load is then tried.
+ */
+let shippedModelsPromise: Promise<Set<string> | null> | null = null;
+
+function shippedModels(): Promise<Set<string> | null> {
+  if (!shippedModelsPromise) {
+    shippedModelsPromise = fetch('./models/manifest.json')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((m) => {
+        const list = (m && Array.isArray(m.models) ? m.models : []) as { file?: string }[];
+        const files = list.map((x) => (x && x.file ? String(x.file) : '')).filter(Boolean);
+        if (!files.length) return null;
+        return new Set(files.map((f) => f.replace(/^\.\//, '')));
+      })
+      .catch(() => null);
+  }
+  return shippedModelsPromise;
+}
+
 function normaliseClipName(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
@@ -238,6 +264,9 @@ function loadModelBundle(url: string, renderer: THREE.WebGLRenderer | null): Pro
   if (cached) return cached;
   const promise = (async (): Promise<ModelBundle | null> => {
     try {
+      // Only request a GLB that the build actually ships.
+      const shipped = await shippedModels();
+      if (shipped && !shipped.has(url.replace(/^\.\//, ''))) return null;
       // KTX2 support detection needs the renderer; without it we simply try
       // to load (and fail softly if the loader was never initialised).
       if (renderer) await AssetLoader.instance.init(renderer);

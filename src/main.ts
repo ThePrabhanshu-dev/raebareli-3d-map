@@ -168,6 +168,32 @@ class Game {
     const home = this.manifest.landmarks.home;
     if (home) this.hud.setStartLocation(`${home.n} · Civil Lines, Raebareli`);
 
+    // The crowd manager has to exist *before* the first chunk is streamed:
+    // every chunk hands its sidewalk paths to the manager as soon as it is
+    // built, and the preloads below already build the chunks around the
+    // spawn point and the railway station.
+    this.peds = new PedestrianManager({
+      scene: this.scene,
+      quality: this.quality,
+      renderer: this.renderer,
+      modelUrl: './models/pedestrian.glb',
+    });
+    this.peds.onPedHit = () => {
+      this.addHeat(1.25);
+      this.audio.play('crash');
+      this.rig.addShake(0.22);
+      this.hud.toast('You hit a pedestrian! Wanted level rising…');
+    };
+
+    // the crowd follows the streamed world: every chunk hands its sidewalk
+    // paths to the manager, every unloaded chunk takes them away again
+    this.mgr.onChunkBuilt = (key, chunk) => {
+      this.peds.registerChunk(key, buildSidewalkPaths(chunk.segments));
+    };
+    this.mgr.onChunkUnloaded = (key) => {
+      this.peds.unregisterChunk(key);
+    };
+
     // preload around the railway station first so the parked train finds the real track
     const station = this.manifest.landmarks.station;
     if (station) {
@@ -212,29 +238,8 @@ class Game {
     window.addEventListener('beforeunload', () => this.saveGame(this.player.x, this.player.z, this.player.yaw));
 
     this.traffic = new TrafficAI(this.scene, this.nav, 10);
-    this.peds = new PedestrianManager({
-      scene: this.scene,
-      quality: this.quality,
-      renderer: this.renderer,
-      modelUrl: './models/pedestrian.glb',
-    });
     this.police = new PoliceAI(this.scene, this.nav, 4);
     this.police.syncWanted(0, sp.x, sp.z);
-    this.peds.onPedHit = () => {
-      this.addHeat(1.25);
-      this.audio.play('crash');
-      this.rig.addShake(0.22);
-      this.hud.toast('You hit a pedestrian! Wanted level rising…');
-    };
-
-    // the crowd follows the streamed world: every chunk hands its sidewalk
-    // paths to the manager, every unloaded chunk takes them away again
-    this.mgr.onChunkBuilt = (key, chunk) => {
-      this.peds.registerChunk(key, buildSidewalkPaths(chunk.segments));
-    };
-    this.mgr.onChunkUnloaded = (key) => {
-      this.peds.unregisterChunk(key);
-    };
 
     this.effects = new Effects(this.scene);
     this.gps = new GpsRoute(this.scene);
