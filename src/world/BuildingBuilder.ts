@@ -31,6 +31,7 @@ import type { BuildingItem, ChunkData } from './types';
 import { GeoBuilder, seededRandom } from './GeomUtil';
 import { ATLAS, atlasUV } from './Textures';
 import type { QualityScaler } from '../core/QualityScaler';
+import { collectMajorSegments, zonePalette, zoneOfBuilding, type MajorSeg, type ZoneId } from './Zones';
 
 export interface RoofProp {
   x: number;
@@ -50,19 +51,7 @@ export interface BuildingBuildResult {
   tanks: RoofProp[]; // rooftop water tanks (unit cylinder geometry)
 }
 
-// sRGB hex palettes per building kind (tinted, weathered UP look)
-const PALETTE: string[][] = [
-  // 0 residential
-  ['#d18b63', '#e6d3ae', '#e3c67c', '#d9a79c', '#b9cdb6', '#b7c8d6', '#ece6da', '#e0a35e', '#c76e4e', '#d7b98f', '#c9a6c8', '#a9b8a0', '#f0e4c8'],
-  // 1 commercial
-  ['#ece8e0', '#d9dde3', '#e8dcc0', '#bfd3d6', '#f0d9a8', '#d8c3b0', '#c9d6c0', '#e9e2d2'],
-  // 2 institutional
-  ['#efe6d2', '#f0dcc0', '#e6d3c0', '#dfe6ea', '#f2e2b8', '#e8d9c8'],
-  // 3 industrial
-  ['#b8bcbf', '#9fb0bd', '#c2b8a8', '#a8a29a', '#8fa3ad'],
-  // 4 religious
-  ['#f2b04a', '#f5e6c8', '#e9d9b8', '#f0c27a', '#d9583b', '#f7f2e8'],
-];
+// Wall palettes live in Zones.ts (per neighbourhood look and building kind).
 const COLOR_CACHE = new Map<string, [number, number, number]>();
 function hexToLinear(hex: string): [number, number, number] {
   const c = COLOR_CACHE.get(hex);
@@ -229,12 +218,14 @@ function addAwning(
 // Building
 // ---------------------------------------------------------------------------
 
-export function buildBuildingGeometry(chunk: ChunkData, wall: GeoBuilder, detail: GeoBuilder): BuildingBuildResult {
+export function buildBuildingGeometry(chunk: ChunkData, wall: GeoBuilder, detail: GeoBuilder, boundary?: GeoBuilder): BuildingBuildResult {
   const boxes: RoofProp[] = [];
   const tanks: RoofProp[] = [];
+  // major roads of this chunk once: used for the bazaar (shop frontage) zone
+  const majors = collectMajorSegments(chunk);
 
   for (const bld of chunk.buildings) {
-    addBuilding(bld, wall, detail, boxes, tanks);
+    addBuilding(bld, wall, detail, boundary, boxes, tanks, majors);
   }
   return { boxes, tanks };
 }
@@ -253,9 +244,18 @@ interface Ctx {
   rich: boolean;
   /** Overture Maps footprint: lighter facade grammar (LOD) */
   simple: boolean;
+  /** neighbourhood look: bazaar, Civil Lines, mohalla, village edge */
+  zone: ZoneId;
+  /** low boundary walls, gates and gate pillars (separate LOD mesh) */
+  boundary: GeoBuilder | null;
+  /** instanced boxes: roof props + shop goods crates */
+  boxes: RoofProp[];
 }
 
-function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, boxes: RoofProp[], tanks: RoofProp[]): void {
+function addBuilding(
+  bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, boundary: GeoBuilder | undefined,
+  boxes: RoofProp[], tanks: RoofProp[], majors: MajorSeg[],
+): void {
   const p = bld.p;
   const n = p.length / 2;
   if (n < 3) return;
@@ -265,7 +265,9 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   // roof, parapet and a reduced window/door/shop panel set. No balconies, AC
   // units, awnings, downpipes, cornices or roof props.
   const simple = bld.o === 1;
-  const pal = PALETTE[kind];
+  // zone palette (bazaar / Civil Lines / mohalla / village edge)
+  const zone = zoneOfBuilding(bld, majors);
+  const pal = zonePalette(zone, kind);
   const baseHex = typeof bld.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bld.c) ? bld.c : pal[Math.floor(rnd() * pal.length)];
   const tint = hexToLinear(baseHex);
   const shade = 0.86 + rnd() * 0.2;
@@ -319,14 +321,18 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   const bboxArea = w * d;
   const nearRect = bboxArea > 0 && bboxArea <= Math.abs(area) * 1.55;
   // Low buildings and industrial sheds get a pitched corrugated tin/asbestos roof.
-  const wantTin = kind === 3 || ((kind === 0 || kind === 1) && floors <= 2 && rnd() < (simple ? 0.3 : 0.45));
+  // Tin is more common on the village edge and in Civil Lines bungalows, less in the bazaar.
+  const tinChance = zone === 'village' ? 0.62 : zone === 'civil' ? 0.52 : zone === 'mohalla' ? 0.34 : 0.2;
+  const wantTin = kind === 3 || ((kind === 0 || kind === 1) && floors <= 2 && rnd() < (simple ? tinChance * 0.85 : tinChance + 0.15));
   const tinRoof = wantTin && nearRect && w >= 3 && d >= 3 && h <= 9;
 
-  const ctx: Ctx = { wall, detail, baseY, h, kind, wr, wg, wb, bands, rich, simple };
+  const ctx: Ctx = { wall, detail, baseY, h, kind, wr, wg, wb, bands, rich, simple, zone, boundary: boundary ?? null, boxes };
 
   // ---- balcony openings (residential only) ---------------------------------
   const openings: Opening[][] = edges.map(() => []);
-  if (kind === 0 && floors >= 2 && rich) {
+  // balconies: rich grammar always; mohalla Overture houses also get them when they are
+  // tall enough and the detail tier allows it (cheap, so only on some buildings)
+  if (kind === 0 && floors >= 2 && (rich || (simple && zone === 'mohalla' && rnd() < 0.28))) {
     for (let ei = 0; ei < edges.length; ei++) {
       const e = edges[ei];
       if (e.L < 4.6) continue;
@@ -384,6 +390,19 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
     const e = edges[ei];
     if (e.L < 2.2) continue;
     addFacadeEdge(ctx, e, openings[ei], rnd);
+    addStains(ctx, e, rnd);
+  }
+
+  // ---- boundary wall + gate (civil / mohalla / village houses) --------------
+  // The longest footprint edge is taken as the street face; a low wall with a
+  // gate opening and two gate pillars stands 1.5 m in front of it.
+  if (boundary && kind === 0 && (zone === 'civil' || zone === 'mohalla' || zone === 'village') && floors <= 3 && h <= 11) {
+    const bboxAreaRaw = w * d;
+    if (bboxAreaRaw >= 20 && bboxAreaRaw <= 430 && rnd() < 0.82) {
+      let front = edges[0];
+      for (const e of edges) if (e.L > front.L) front = e;
+      if (front.L >= 5 && front.L <= 24) addBoundaryWall(ctx, front, rnd);
+    }
   }
 
   // ---- roof ----------------------------------------------------------------
@@ -499,11 +518,89 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
 }
 
 /**
+ * Weathering on one wall edge (drawn in the detail mesh so it disappears with
+ * the far LOD): damp patches at the base, peeling plaster higher up and paan /
+ * spittle stains at spit height. More likely in the old mohalla and the village.
+ */
+function addStains(ctx: Ctx, e: Edge, rnd: () => number): void {
+  const { detail, baseY, h, zone, simple } = ctx;
+  const chance = zone === 'mohalla' ? 0.85 : zone === 'village' ? 0.7 : zone === 'bazaar' ? 0.45 : 0.3;
+  if (rnd() > chance) return;
+  const L = e.L;
+  if (L < 3) return;
+  // damp patch rising from the plinth (dark green-grey)
+  if (rnd() < 0.8) {
+    const w = 0.7 + rnd() * 1.3;
+    const t = w / 2 + 0.15 + rnd() * Math.max(0.1, L - w - 0.3);
+    edgePanel(detail, e, baseY, t, w, 0.0, 0.75 + rnd() * 0.85, ATLAS.SKIRTING, 0.42, 0.45, 0.38, 0.018 + rnd() * 0.01);
+  }
+  // peeling plaster patch (pale plaster showing through the paint)
+  if (rnd() < (zone === 'village' ? 0.5 : 0.65)) {
+    const w = 0.5 + rnd() * 0.9;
+    const y0 = Math.min(h - 1.0, 1.4 + rnd() * Math.max(0.5, h - 3.2));
+    if (y0 > 0.8 && y0 + 0.7 < h - 0.2) {
+      const t = w / 2 + 0.15 + rnd() * Math.max(0.1, L - w - 0.3);
+      const v = 0.72 + rnd() * 0.16;
+      cellQuad(
+        detail, ATLAS.STONE,
+        edgePoint(e, baseY, t - w / 2, y0, 0.02), edgePoint(e, baseY, t + w / 2, y0, 0.02),
+        edgePoint(e, baseY, t + w / 2, y0 + 0.55 + rnd() * 0.65, 0.02), edgePoint(e, baseY, t - w / 2, y0 + 0.55 + rnd() * 0.65, 0.02),
+        v, v * 0.96, v * 0.86, e.nX, 0, e.nZ,
+      );
+    }
+  }
+  // paan / gutkha stains at spit height near the street corner
+  if (!simple && rnd() < (zone === 'mohalla' || zone === 'bazaar' ? 0.7 : 0.35)) {
+    const t = rnd() < 0.5 ? 0.35 + rnd() * 0.6 : L - 0.35 - rnd() * 0.6;
+    const w = 0.3 + rnd() * 0.45;
+    const y0 = 0.45 + rnd() * 0.75;
+    edgePanel(detail, e, baseY, t, w, y0, y0 + 0.25 + rnd() * 0.5, ATLAS.BAND, 0.58, 0.22, 0.16, 0.024);
+  }
+}
+
+/**
+ * Low boundary wall with a gate opening and two gate pillars, built along the
+ * street-facing edge (offset 1.5 m outwards). Lives in its own LOD mesh.
+ */
+function addBoundaryWall(ctx: Ctx, e: Edge, rnd: () => number): void {
+  const b = ctx.boundary;
+  if (!b) return;
+  const { baseY, zone } = ctx;
+  const H = zone === 'mohalla' ? 1.15 : zone === 'village' ? 0.95 : 0.9;
+  const T = 0.16;
+  const out = 1.55;
+  const yaw = Math.atan2(-e.dirZ, e.dirX);
+  const lower = zone === 'mohalla' ? [0.66, 0.54, 0.44] : zone === 'village' ? [0.62, 0.52, 0.38] : [0.85, 0.82, 0.75];
+  const shade = 0.92 + rnd() * 0.14;
+  const r = lower[0] * shade, g = lower[1] * shade, bl = lower[2] * shade;
+  const L = e.L;
+  const gw = 1.5;
+  const g0 = Math.max(0.4, (0.3 + rnd() * 0.35) * L - gw / 2);
+  const g1 = Math.min(L - 0.4, g0 + gw);
+  const mid = (t: number, lift: number): [number, number] => [e.ax + e.dirX * t + e.nX * lift, e.az + e.dirZ * t + e.nZ * lift];
+  // two wall runs either side of the gate
+  for (const [t0, t1] of [[0.1, g0], [g1, L - 0.1]] as [number, number][]) {
+    const len = t1 - t0;
+    if (len < 0.5) continue;
+    const [x, z] = mid((t0 + t1) / 2, out + T / 2);
+    b.addBox(x, z, baseY, baseY + H, len / 2, T / 2, r, g, bl, yaw, 0.5);
+    // coping cap (slightly lighter, a few centimetres proud)
+    b.addBox(x, z, baseY + H, baseY + H + 0.07, len / 2 + 0.03, T / 2 + 0.04, r * 1.18, g * 1.16, bl * 1.12, yaw, 0.5);
+  }
+  // gate pillars either side of the opening
+  for (const t of [g0, g1]) {
+    const [x, z] = mid(t, out + T / 2);
+    b.addBox(x, z, baseY, baseY + H + 0.7, 0.19, 0.19, r * 1.06, g * 1.04, bl * 1.0, yaw, 0.5);
+    b.addBox(x, z, baseY + H + 0.7, baseY + H + 0.82, 0.24, 0.24, 0.9, 0.87, 0.8, yaw, 0.5);
+  }
+}
+
+/**
  * Facade grammar for one edge of the building. Every rule is deterministic
  * through the shared `rnd` stream (seeded from the OSM building id).
  */
 function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): void {
-  const { detail, wall, baseY, h, kind, bands, rich, simple } = ctx;
+  const { detail, wall, baseY, h, kind, bands, rich, simple, zone } = ctx;
   const L = e.L;
   const white = 0.92 + rnd() * 0.08;
 
@@ -528,8 +625,9 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
 
   // ---- ground floor --------------------------------------------------------
   if (kind === 1) {
-    // commercial: shop bays with rolling shutters, awnings and signboards
-    const bays = Math.max(1, Math.floor(L / (simple ? 4.6 : 3.2)));
+    // commercial: shop bays with rolling shutters, awnings and signboards.
+    // Bazaar fronts are narrow and busy; Civil Lines and village shops are wider.
+    const bays = Math.max(1, Math.floor(L / (simple ? (zone === 'bazaar' ? 3.8 : zone === 'civil' ? 5.4 : 4.6) : 3.2)));
     const step = L / bays;
     for (let k = 0; k < bays; k++) {
       const tc = step * (k + 0.5);
@@ -538,12 +636,26 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       edgePanel(detail, e, baseY, tc, bw, 0.12, 2.36, shutterCell, 0.92, 0.92, 0.92, 0.05);
       // fascia band above the shutters
       if (!simple) edgePanel(detail, e, baseY, tc, bw + 0.1, 2.36, 2.56, ATLAS.BAND, 0.95, 0.94, 0.9, 0.06);
-      // striped awning
-      if (rich) addAwning(detail, e, baseY, tc, Math.min(bw + 0.4, step * 0.95), rnd() < 0.5 ? ATLAS.AWNING0 : ATLAS.AWNING1, 0.95, 0.95, 0.95);
+      // striped awning: rich grammar everywhere, bazaar Overture shops too
+      if (rich || (simple && zone === 'bazaar' && rnd() < 0.55)) addAwning(detail, e, baseY, tc, Math.min(bw + 0.4, step * 0.95), rnd() < 0.5 ? ATLAS.AWNING0 : ATLAS.AWNING1, 0.95, 0.95, 0.95);
       // signboard with Hindi + English text
-      if (rnd() < (simple ? 0.3 : 0.72)) {
+      if (rnd() < (simple ? (zone === 'bazaar' ? 0.6 : 0.3) : 0.72)) {
         const signCell = ATLAS.SIGNS[Math.floor(rnd() * ATLAS.SIGNS.length)];
         edgePanel(detail, e, baseY, tc, Math.min(bw + 0.5, step * 0.98), 2.72, 3.62, signCell, 1, 1, 1, 0.07);
+      }
+      // goods stacked outside the shop: crates / biscuit cartons on the plinth
+      if ((zone === 'bazaar' || zone === 'mohalla') && rnd() < (simple ? 0.5 : 0.75)) {
+        const crates = 1 + Math.floor(rnd() * 2);
+        for (let c = 0; c < crates; c++) {
+          const s = 0.26 + rnd() * 0.24;
+          const tt = Math.max(0.25, Math.min(L - 0.25, tc + (rnd() - 0.5) * Math.min(1.4, step * 0.7)));
+          const lift = 0.34 + (c === 1 ? s * 2 : 0);
+          const pp = edgePoint(e, baseY, tt, lift + s, 0.28 + rnd() * 0.2);
+          const tone = [
+            [0.72, 0.36, 0.18], [0.82, 0.62, 0.18], [0.24, 0.46, 0.3], [0.74, 0.7, 0.62], [0.68, 0.2, 0.18],
+          ][Math.floor(rnd() * 5)];
+          ctx.boxes.push({ x: pp[0], y: pp[1], z: pp[2], sx: s * 1.5, sy: s, sz: s, yaw: Math.atan2(-e.dirZ, e.dirX), r: tone[0], g: tone[1], b: tone[2] });
+        }
       }
     }
   } else if (kind === 0) {
@@ -589,7 +701,8 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       }
       continue;
     }
-    const count = Math.floor(L / (simple ? (kind === 1 ? 5.0 : 4.6) : (kind === 1 ? 3.4 : 2.9)));
+    const gap = zone === 'village' ? 5.4 : zone === 'civil' ? 5.0 : zone === 'bazaar' ? 4.2 : 4.4;
+    const count = Math.floor(L / (simple ? (kind === 1 ? gap + 0.4 : gap) : (kind === 1 ? 3.4 : 2.9)));
     if (count < 1) continue;
     const step = L / count;
     for (let k = 0; k < count; k++) {

@@ -518,6 +518,12 @@ export function buildRoadGeometry(chunk: ChunkData, road: GeoBuilder, concrete: 
         addVerticalStrip(concrete, pts, nrm, cum, hw, hw, 0.05, 0.16, cCurb, 0.4, false);
         addVerticalStrip(concrete, pts, nrm, cum, -hw, -hw, 0.05, 0.16, cCurb, 0.4, true);
       }
+      // open roadside drain on one side of residential / unclassified lanes
+      // (no raised sidewalk there): dark channel + a low kerb lip
+      if (!hasSidewalk && !piece.b && (piece.h === 'residential' || piece.h === 'unclassified') && piece.w >= 4.5) {
+        addRibbon(concrete, pts, nrm, cum, hw + 0.03, hw + 0.62, 0.03, [0.2, 0.2, 0.19], 'metric', 0.4);
+        addRibbon(concrete, pts, nrm, cum, hw + 0.62, hw + 0.82, 0.1, [0.62, 0.6, 0.55], 'metric', 0.4);
+      }
       // potholes on surfaced motor roads (skip bridges, tracks and narrow lanes)
       if (!piece.b && piece.w >= 4.5 && piece.h !== 'track') {
         addPotholes(concrete, pts, nrm, cum, hw, piece.id, potholes);
@@ -708,7 +714,7 @@ export function roadsideTreeSpots(segments: RoadSegment[], cx: number, cz: numbe
         x: s.x1 + dx * t + nx * lat,
         z: s.z1 + dz * t + nz * lat,
         h: 4.6 + rnd() * 3.4,
-        kind: Math.floor(rnd() * 3), // 0 neem, 1 ashoka, 2 mango
+        kind: major && rnd() < 0.45 ? (rnd() < 0.55 ? 3 : 4) : Math.floor(rnd() * 3), // peepal / banyan on main roads
       });
     }
   }

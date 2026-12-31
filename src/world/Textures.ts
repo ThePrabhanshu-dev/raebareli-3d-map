@@ -1226,6 +1226,7 @@ export function createMaterials(): Materials {
     roughness: 1.0,
     metalness: 0.0,
     envMapIntensity: 0.4,
+    vertexColors: true,
   });
   // --- railway ----------------------------------------------------------------
   const rlc = railCanvas();

@@ -35,6 +35,7 @@ import { Minimap } from './ui/Minimap';
 import { TouchControls } from './ui/TouchControls';
 import { CorrectionMode } from './ui/CorrectionMode';
 import { WorldMap } from './ui/WorldMap';
+import { setZoneContext } from './world/Zones';
 
 const STEP = 1 / 60; // fixed physics step
 const BASE = import.meta.env.BASE_URL || './';
@@ -118,6 +119,15 @@ class Game {
     this.hud = new Hud();
     this.hud.setLoading(0.02, 'Loading real-map manifest…');
     this.manifest = await fetchJson<Manifest>(`${BASE}world/manifest.json`);
+    // neighbourhood looks (bazaar / Civil Lines / mohalla / village edge) use real anchors
+    {
+      const city = this.manifest.zones.find((z) => z.k === 'city');
+      const h = this.manifest.landmarks.home;
+      setZoneContext({
+        ...(city ? { cityX: city.x, cityZ: city.z } : {}),
+        ...(h ? { homeX: h.x, homeZ: h.z } : {}),
+      });
+    }
     this.hud.setLoading(0.07, 'Loading road graph for A* GPS & AI traffic…');
     this.graphData = await fetchJson<RoadGraphData>(`${BASE}world/road_graph.json`);
     this.hud.setLoading(0.14, 'Starting WebGL2 renderer…');

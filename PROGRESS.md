@@ -1,12 +1,12 @@
 # PROGRESS — UP-33: Raebareli 1:1
 
-Last update: Phase 0, Phase 1 and Phase 2 done. Phase 3 next.
+Last update: Phase 0, Phase 1, Phase 2 and Phase 3 done. Phase 4 next.
 
 ## How to test
 
 ```bash
 npm install
-npm test              # headless control tests (8 tests)
+npm test              # headless controls + zone tests (12 tests)
 npm run build         # tsc --noEmit + vite build
 npm run dev           # http://127.0.0.1:5173/
 node scripts/measure.mjs http://127.0.0.1:5173/ docs/baseline   # needs the dev server running
@@ -196,7 +196,63 @@ are at a different place and are not directly comparable.
   wall geometry, prop instance rebuilds (`PropsField.update`) and shadow/post passes are
   the next targets; FPS on `docs/after`-class hardware remains below real-time.
 
-## Phase 3 — Houses and streets (NOT STARTED)
+## Phase 3 — Houses and streets (DONE, with gaps noted)
+
+- **Zone looks** (`src/world/Zones.ts`): OSM has only two place nodes in this bbox
+  ("Raebareli" city node and the county node), so the four looks come from real anchors,
+  not invented names. `civil` = within 380 m of Prabhanshu Shukla's house; `village` =
+  farther than 2,200 m from the OSM city node; `bazaar` = commercial building (kind 1) or
+  a house within 26 m of a trunk/primary/secondary/tertiary road; `mohalla` = every other
+  residential building inside the city radius. `main.ts` sets the anchors from
+  `manifest.zones` (city) and `manifest.landmarks.home` at load.
+- **Styles**: wall palettes per zone and building kind — bazaar distemper colours with
+  cream/pale shop fronts, Civil Lines cream/white/mint/pale-pink bungalows, mohalla
+  exposed brick with weathered plaster and faded blue/green, village mud plaster, brick and
+  whitewash. Tin roofs: village 62%, civil 52%, mohalla 34%, bazaar 20%.
+  Mohalla simple houses get balconies 28% of the time (Civil Lines rich houses keep them).
+  Window spacing is tighter in bazaar/mohalla than in the village.
+- **Wear** (in the `detail` mesh, existing atlas cells): per edge a damp patch, a peeling
+  plaster patch and a paan/gutkha stain, seeded by building id and edge index.
+- **Boundary walls and gates** (`boundary_` GeoBuilder with the `m.wall` material, added to
+  `lodDetail` so they hide past `detailDist`): low wall + coping cap runs on both sides of
+  a 1.5 m gate gap, with two gate pillars, 1.55 m in front of the longest footprint edge.
+  Residential, civil/mohalla/village zones, up to 3 floors and 11 m, 82% of eligible houses.
+- **Shops**: narrower bays in the bazaar, simple awnings (55%), sign boards 60% in bazaar,
+  1–2 goods crates on the plinth for bazaar/mohalla shops and houses.
+- **Ground blending** (no generated ground images): the `ground` material now honours
+  vertex colours; each chunk terrain cell is tinted from OSM features — green polygons →
+  green, waterways/water areas within 9 m → damp earth, roads within 12 m → dusty
+  shoulder, open plots → soil/dust with dry-grass patches. Road paving is unchanged.
+- **Open drains**: on residential/unclassified lanes (width ≥ 4.5 m, not a bridge, no
+  raised sidewalk) one side gets a dark channel with a low kerb lip (`concrete` mesh).
+- **Street furniture** (`src/world/Props.ts`): 4 instanced vertex-coloured meshes sharing
+  one material — hand cart (thela), tea stall, hand pump, parked cycle — placed 1.0–1.5 m
+  off the kerb on road pieces by zone (bazaar: tea stalls/thelas/cycles; mohalla: hand
+  pumps/cycles; village: hand pumps first; civil: mostly cycles). High window at (780, 380):
+  55 thelas, 30 tea stalls, 63 hand pumps, 66 cycles. Deterministic seeded pick per chunk.
+- **Trees**: peepal and banyan added (5 kinds with their own trunk/canopy proportions and
+  greens); 16% peepal and 12% banyan in scattered trees, 45% peepal/banyan among main-road
+  roadside trees.
+- **Checked headless** (High, dev server, Playwright): screenshots at home, station,
+  chauraha, a bazaar lane, a mohalla point and a village-edge point; no page errors. The
+  tea stall, signal poles, shop awnings/signs, boundary walls with gate pillars, wall
+  wear and pedestrians were visible in the bazaar shot; goods crates on a shop plinth at
+  home; boundary walls and gate pillars at home. Screenshots were temporary and are not
+  kept in the repo.
+- **Measurements** (`docs/p3/phase3.json`, Intel UHD headless, 10 s settle): High home
+  triangles/frame 0.96 M → 1.28 M, draw calls 571 → 618, FPS 10.7 → 10.8; visible
+  triangles before shadow passes 167 k → 211 k (+44 k, mostly the boundary walls on the
+  two front chunks plus one more chunk in the LOD window); chunk build CPU max 25 → 33 ms.
+  Low home 76 k → 81 k triangles, FPS 40 → 36.3 (noisy). The other places stayed in the
+  same range (High 0.96–1.22 M, Low 69–94 k). No FPS gain is claimed.
+- **Not done / gaps**:
+  - Landmarks modelled from photos (station buildings, chaurahas, temples, mosques): no
+    photos are in `data_raw/survey/`, so these stay as the Phase 2 kit geometry.
+  - No generated ground images (per the brief); ground variation is procedural + OSM tint.
+  - The zone rule is a heuristic; OSM has no land-use polygons in this bbox to do better.
+  - The debug teleport to the village shot showed a low on-foot camera when the terrain
+    height is negative there; walking there normally still needs a hand check.
+
 ## Phase 4 — Real people (NOT STARTED; modelled characters need licensed GLBs or generated rigs)
 ## Phase 5 — Vehicles and traffic (NOT STARTED)
 ## Phase 6 — Light, weather and sound (NOT STARTED)

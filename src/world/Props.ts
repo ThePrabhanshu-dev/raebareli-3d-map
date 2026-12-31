@@ -20,8 +20,20 @@ export interface TreeSpot {
   x: number;
   z: number;
   h: number;
-  /** 0 neem, 1 ashoka, 2 mango */
+  /** 0 neem, 1 ashoka, 2 mango, 3 peepal, 4 banyan */
   kind: number;
+}
+
+export type StreetPropType = 'thela' | 'teastall' | 'handpump' | 'cycle';
+
+/** One street-life prop spot (hand cart, tea stall, hand pump, parked cycle). */
+export interface StreetProp {
+  x: number;
+  y: number;
+  z: number;
+  yaw: number;
+  s: number;
+  type: StreetPropType;
 }
 
 const MAX_LIGHTS = 2600;
@@ -42,12 +54,106 @@ const TREE_COLORS: [number, number, number][] = [
   [0.16, 0.38, 0.13], // neem
   [0.11, 0.3, 0.16], // ashoka
   [0.2, 0.42, 0.12], // mango
+  [0.2, 0.44, 0.14], // peepal
+  [0.13, 0.34, 0.12], // banyan
 ];
 const TREE_COLORS2: [number, number, number][] = [
   [0.24, 0.46, 0.16],
   [0.17, 0.4, 0.2],
   [0.32, 0.5, 0.14],
+  [0.29, 0.52, 0.17],
+  [0.2, 0.42, 0.15],
 ];
+
+/** Per-tree-kind proportions: trunk scale, trunk height factor, canopy width, canopy height. */
+const TREE_TRUNK_SCALE = [1.0, 0.62, 1.18, 1.25, 1.7];
+const TREE_TRUNK_H = [0.42, 0.55, 0.36, 0.5, 0.3];
+const TREE_CANOPY_Z = [1.0, 0.5, 1.22, 1.2, 1.62];
+const TREE_CANOPY_Y = [0.85, 1.35, 0.68, 0.95, 0.72];
+
+// ---- street furniture geometries (vertex-coloured, merged into 4 instanced meshes) ----
+function tinted(geo: THREE.BufferGeometry, hex: number): THREE.BufferGeometry {
+  const g = geo.index ? geo.toNonIndexed() : geo;
+  const c = new THREE.Color(hex);
+  const n = g.attributes.position.count;
+  const arr = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) { arr[i * 3] = c.r; arr[i * 3 + 1] = c.g; arr[i * 3 + 2] = c.b; }
+  g.setAttribute('color', new THREE.Float32BufferAttribute(arr, 3));
+  if (g !== geo) geo.dispose();
+  return g;
+}
+function mergeTinted(parts: [THREE.BufferGeometry, number][]): THREE.BufferGeometry {
+  const list = parts.map(([g, hex]) => tinted(g, hex));
+  const merged = mergeGeometries(list, false);
+  for (const g of list) g.dispose();
+  if (!merged) throw new Error('street furniture merge failed');
+  merged.computeVertexNormals();
+  return merged;
+}
+
+/** Hand cart (thela) with wooden bed, two spoked wheels, handles and fruit crates. */
+function buildThelaGeometry(): THREE.BufferGeometry {
+  const parts: [THREE.BufferGeometry, number][] = [];
+  const add = (g: THREE.BufferGeometry, hex: number): void => { parts.push([g, hex]); };
+  const bed = new THREE.BoxGeometry(1.5, 0.12, 0.9); bed.translate(0, 0.62, 0); add(bed, 0x7a5230);
+  for (const x of [-0.72, 0.72]) { const s = new THREE.BoxGeometry(0.08, 0.26, 0.9); s.translate(x, 0.8, 0); add(s, 0x6a4527); }
+  for (const x of [-0.52, 0.52]) {
+    const w = new THREE.CylinderGeometry(0.33, 0.33, 0.07, 10); w.rotateX(Math.PI / 2); w.translate(x, 0.33, 0.48); add(w, 0x2b2622);
+    const leg = new THREE.BoxGeometry(0.07, 0.5, 0.07); leg.translate(x, 0.25, -0.4); add(leg, 0x5e3f26);
+  }
+  for (const z of [-0.3, 0.3]) { const h = new THREE.BoxGeometry(0.95, 0.06, 0.06); h.translate(-1.15, 0.74, z); add(h, 0x6a4527); }
+  // [x, width, depth, height above the cart bed]
+  const goods: [number, number, number, number][] = [[-0.45, 0.46, 0.6, 0.12], [0.0, 0.52, 0.78, 0.16], [0.45, 0.46, 0.6, 0.12]];
+  for (const [x, gx, gz, gy] of goods) {
+    const g = new THREE.BoxGeometry(gx, 0.24, gz);
+    g.translate(x, 0.68 + gy, 0);
+    add(g, x < -0.2 ? 0xe07a1c : x < 0.2 ? 0xc9b23a : 0x3f8a3a);
+  }
+  return mergeTinted(parts);
+}
+
+/** Roadside tea stall: wooden kiosk, corrugated roof, counter, kettle and a yellow board. */
+function buildTeaStallGeometry(): THREE.BufferGeometry {
+  const parts: [THREE.BufferGeometry, number][] = [];
+  const add = (g: THREE.BufferGeometry, hex: number): void => { parts.push([g, hex]); };
+  const kiosk = new THREE.BoxGeometry(1.7, 1.9, 1.2); kiosk.translate(0, 0.95, 0); add(kiosk, 0x3f6f9a);
+  const roof = new THREE.BoxGeometry(2.1, 0.08, 1.55); roof.translate(0, 1.98, 0.05); add(roof, 0x9aa0a4);
+  const counter = new THREE.BoxGeometry(1.75, 0.1, 0.36); counter.translate(0, 1.02, 0.74); add(counter, 0x7a5230);
+  const front = new THREE.BoxGeometry(1.5, 0.5, 0.05); front.translate(0, 1.35, 0.62); add(front, 0x2e4f70);
+  const kettle = new THREE.CylinderGeometry(0.12, 0.14, 0.24, 8); kettle.translate(0.45, 1.19, 0.62); add(kettle, 0xc8ccd0);
+  const board = new THREE.BoxGeometry(1.5, 0.3, 0.05); board.translate(0, 1.8, 0.63); add(board, 0xe8b52a);
+  for (const x of [-0.75, 0.75]) for (const z of [-0.55, 0.55]) {
+    const leg = new THREE.BoxGeometry(0.06, 0.16, 0.06); leg.translate(x, 0.08, z); add(leg, 0x4a3626);
+  }
+  return mergeTinted(parts);
+}
+
+/** India Mark II hand pump on a concrete apron. */
+function buildHandPumpGeometry(): THREE.BufferGeometry {
+  const parts: [THREE.BufferGeometry, number][] = [];
+  const add = (g: THREE.BufferGeometry, hex: number): void => { parts.push([g, hex]); };
+  const apron = new THREE.BoxGeometry(0.9, 0.1, 0.9); apron.translate(0, 0.05, 0); add(apron, 0x8d8a82);
+  const body = new THREE.CylinderGeometry(0.1, 0.13, 1.15, 8); body.translate(0, 0.68, 0); add(body, 0x2f4a3c);
+  const head = new THREE.CylinderGeometry(0.14, 0.11, 0.16, 8); head.translate(0, 1.3, 0); add(head, 0x3a5a48);
+  const spout = new THREE.BoxGeometry(0.42, 0.07, 0.08); spout.translate(0.22, 0.9, 0); add(spout, 0x2f4a3c);
+  const handle = new THREE.BoxGeometry(0.7, 0.06, 0.06); handle.rotateZ(0.32); handle.translate(-0.22, 1.38, 0); add(handle, 0x4a4f52);
+  return mergeTinted(parts);
+}
+
+/** Parked bicycle (two wheels, frame, saddle, handlebar). */
+function buildCycleGeometry(): THREE.BufferGeometry {
+  const parts: [THREE.BufferGeometry, number][] = [];
+  const add = (g: THREE.BufferGeometry, hex: number): void => { parts.push([g, hex]); };
+  for (const x of [-0.52, 0.52]) {
+    const w = new THREE.CylinderGeometry(0.33, 0.33, 0.05, 12); w.rotateX(Math.PI / 2); w.translate(x, 0.33, 0); add(w, 0x24211f);
+  }
+  const frame = new THREE.BoxGeometry(0.95, 0.06, 0.05); frame.rotateZ(-0.12); frame.translate(0, 0.6, 0); add(frame, 0x30343a);
+  const seatPost = new THREE.BoxGeometry(0.05, 0.45, 0.05); seatPost.translate(-0.28, 0.72, 0); add(seatPost, 0x30343a);
+  const saddle = new THREE.BoxGeometry(0.26, 0.07, 0.14); saddle.translate(-0.3, 0.96, 0); add(saddle, 0x2a2220);
+  const stem = new THREE.BoxGeometry(0.05, 0.5, 0.05); stem.translate(0.42, 0.78, 0); add(stem, 0x30343a);
+  const bar = new THREE.BoxGeometry(0.05, 0.05, 0.52); bar.translate(0.42, 1.02, 0); add(bar, 0x3a3d42);
+  return mergeTinted(parts);
+}
 
 /** toNonIndexed() that tolerates geometries which are already non-indexed. */
 function flat(g: THREE.BufferGeometry): THREE.BufferGeometry {
@@ -282,9 +388,15 @@ export class PropsField {
   private utilityPoleMesh: THREE.InstancedMesh;
   private transformerMesh: THREE.InstancedMesh;
   private cableMesh: THREE.InstancedMesh;
+  // street life: hand carts, tea stalls, hand pumps, parked cycles
+  private thelaMesh: THREE.InstancedMesh;
+  private teaMesh: THREE.InstancedMesh;
+  private pumpMesh: THREE.InstancedMesh;
+  private cycleMesh: THREE.InstancedMesh;
   private lightSources = new Map<string, LightSpot[]>();
   private treeSources = new Map<string, TreeSpot[]>();
   private cableSources = new Map<string, ChunkCables>();
+  private streetSources = new Map<string, StreetProp[]>();
   private dirty = true;
   private night = false;
   private dummy = new THREE.Object3D();
@@ -333,9 +445,25 @@ export class PropsField {
     this.cableMesh.frustumCulled = false;
     this.cableMesh.castShadow = false;
 
+    // street furniture: one shared vertex-coloured material, 4 instanced meshes
+    const streetMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.86, metalness: 0.05, vertexColors: true });
+    const mkStreet = (geo: THREE.BufferGeometry, cap: number): THREE.InstancedMesh => {
+      const im = new THREE.InstancedMesh(geo, streetMat, cap);
+      im.count = 0;
+      im.frustumCulled = false;
+      im.castShadow = true;
+      im.receiveShadow = true;
+      return im;
+    };
+    this.thelaMesh = mkStreet(buildThelaGeometry(), 140);
+    this.teaMesh = mkStreet(buildTeaStallGeometry(), 120);
+    this.pumpMesh = mkStreet(buildHandPumpGeometry(), 160);
+    this.cycleMesh = mkStreet(buildCycleGeometry(), 180);
+
     this.group.add(
       this.poleMesh, this.lampMesh, this.trunkMesh, this.canopyMesh,
       this.utilityPoleMesh, this.transformerMesh, this.cableMesh,
+      this.thelaMesh, this.teaMesh, this.pumpMesh, this.cycleMesh,
     );
     this.group.name = 'props-field';
     scene.add(this.group);
@@ -346,13 +474,14 @@ export class PropsField {
    * `data` is optional: when the chunk data is supplied, utility poles and
    * overhead cables are derived from its road pieces.
    */
-  addChunk(key: string, lights: LightSpot[], trees: TreeSpot[], data?: ChunkData): void {
+  addChunk(key: string, lights: LightSpot[], trees: TreeSpot[], data?: ChunkData, street?: StreetProp[]): void {
     if (lights.length) this.lightSources.set(key, lights);
     if (trees.length) this.treeSources.set(key, trees);
     if (data) {
       const cables = buildChunkCables(data);
       if (cables.poles.length || cables.segments.length) this.cableSources.set(key, cables);
     }
+    if (street && street.length) this.streetSources.set(key, street);
     this.dirty = true;
   }
 
@@ -360,7 +489,8 @@ export class PropsField {
     const a = this.lightSources.delete(key);
     const b = this.treeSources.delete(key);
     const c = this.cableSources.delete(key);
-    if (a || b || c) this.dirty = true;
+    const d = this.streetSources.delete(key);
+    if (a || b || c || d) this.dirty = true;
   }
 
   setNight(night: boolean): void {
@@ -397,10 +527,10 @@ export class PropsField {
     for (const list of this.treeSources.values()) {
       for (const s of list) {
         if (ti >= MAX_TREES) break;
-        const kind = s.kind % 3;
-        // per-kind trunk proportions: neem (0) standard, ashoka (1) tall & thin, mango (2) short & stout
-        const trunkScale = [1.0, 0.62, 1.18][kind];
-        const trunkH = s.h * ([0.42, 0.55, 0.36][kind]);
+        const kind = Math.max(0, Math.min(4, s.kind));
+        // per-kind proportions: neem / ashoka / mango / peepal / banyan
+        const trunkScale = TREE_TRUNK_SCALE[kind];
+        const trunkH = s.h * TREE_TRUNK_H[kind];
         d.position.set(s.x, 0, s.z);
         d.rotation.set(0, (s.x * 0.37 + s.z * 0.73) % 6.28, 0);
         d.scale.set((s.h * 0.12 + 0.6) * trunkScale, trunkH, (s.h * 0.12 + 0.6) * trunkScale);
@@ -408,15 +538,15 @@ export class PropsField {
         this.trunkMesh.setMatrixAt(ti, d.matrix);
         const cs = s.h * 0.3;
         // per-kind canopy silhouette
-        const cz = [1.0, 0.5, 1.22][kind];
-        const cy = [0.85, 1.35, 0.68][kind];
+        const cz = TREE_CANOPY_Z[kind];
+        const cy = TREE_CANOPY_Y[kind];
         d.position.set(s.x, trunkH * 0.92, s.z);
         d.scale.set(cs * cz, cs * cy, cs * cz);
         d.updateMatrix();
         this.canopyMesh.setMatrixAt(ti, d.matrix);
         // mix two greens by a per-tree hash so each canopy is unique
         const hsh = Math.abs(Math.sin(s.x * 12.9898 + s.z * 78.233) * 43758.5453) % 1;
-        const a = TREE_COLORS[s.kind % 3], b = TREE_COLORS2[s.kind % 3];
+        const a = TREE_COLORS[kind], b = TREE_COLORS2[kind];
         c.setRGB(a[0] + (b[0] - a[0]) * hsh, a[1] + (b[1] - a[1]) * hsh, a[2] + (b[2] - a[2]) * hsh);
         this.canopyMesh.setColorAt(ti, c);
         ti++;
@@ -440,6 +570,46 @@ export class PropsField {
     if (this.canopyMesh.instanceColor) this.canopyMesh.instanceColor.needsUpdate = true;
 
     this.updateCables();
+    this.updateStreet();
+  }
+
+  /** Rebuild the thela / tea stall / hand pump / cycle instance buffers. */
+  private updateStreet(): void {
+    const d = this.dummy;
+    const meshes: Record<StreetPropType, THREE.InstancedMesh> = {
+      thela: this.thelaMesh, teastall: this.teaMesh, handpump: this.pumpMesh, cycle: this.cycleMesh,
+    };
+    const used: Record<StreetPropType, number> = { thela: 0, teastall: 0, handpump: 0, cycle: 0 };
+    const caps: Record<StreetPropType, number> = {
+      thela: this.thelaMesh.instanceMatrix.count, teastall: this.teaMesh.instanceMatrix.count,
+      handpump: this.pumpMesh.instanceMatrix.count, cycle: this.cycleMesh.instanceMatrix.count,
+    };
+    for (const list of this.streetSources.values()) {
+      for (const p of list) {
+        const mesh = meshes[p.type];
+        const i = used[p.type];
+        if (i >= caps[p.type]) continue;
+        d.position.set(p.x, p.y, p.z);
+        d.rotation.set(0, p.yaw, 0);
+        d.scale.set(p.s, p.s, p.s);
+        d.updateMatrix();
+        mesh.setMatrixAt(i, d.matrix);
+        used[p.type] = i + 1;
+      }
+    }
+    (Object.keys(meshes) as StreetPropType[]).forEach((t) => {
+      const mesh = meshes[t];
+      const n = used[t];
+      if (n < mesh.count) {
+        d.position.set(0, -1000, 0);
+        d.rotation.set(0, 0, 0);
+        d.scale.set(0.001, 0.001, 0.001);
+        d.updateMatrix();
+        for (let k = n; k < mesh.count; k++) mesh.setMatrixAt(k, d.matrix);
+      }
+      mesh.count = n;
+      mesh.instanceMatrix.needsUpdate = true;
+    });
   }
 
   /** Rebuild the utility pole / transformer / cable instance buffers. */
