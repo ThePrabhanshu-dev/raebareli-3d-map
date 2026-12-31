@@ -758,7 +758,8 @@ class Game {
     const right = inp.any('KeyD', 'ArrowRight');
     return {
       throttle: (up ? 1 : 0) - (down ? 1 : 0),
-      steer: Math.max(-1, Math.min(1, ((right ? 1 : 0) - (left ? 1 : 0)) * this.steerScale)),
+      // Vehicle convention: steer > 0 turns left (yaw increases). "Strong" pushes past 1 to sharpen the turn.
+      steer: Math.max(-1.3, Math.min(1.3, ((left ? 1 : 0) - (right ? 1 : 0)) * this.steerScale)),
       handbrake: inp.isDown('Space'),
       nitro: inp.any('ShiftLeft', 'ShiftRight'),
     };

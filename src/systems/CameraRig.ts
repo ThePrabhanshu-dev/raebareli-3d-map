@@ -93,18 +93,20 @@ export class CameraRig {
     }
     // user look offset relaxes back while moving fast (or after 1.2s idle)
     const sinceDrag = now - this.lastDragT;
-    if (this.mode !== 'Orbit' && (Math.abs(t.speed) > 4 || sinceDrag > 1600)) {
+    if (this.mode !== 'Orbit' && t.inVehicle && (Math.abs(t.speed) > 4 || sinceDrag > 1600)) {
       this.userYaw *= Math.exp(-dt * (this.mode === 'Hood' ? 6 : 1.8));
     }
-    if (this.mode === 'Orbit' && now - this.lastDragT > 2500) {
+    if (this.mode === 'Orbit' && now - this.lastDragT > 2500 && Math.abs(t.speed) < 0.5) {
       this.orbitYaw += dt * 0.12;
     }
 
     // ---- heading follow ----
+    if (!this.initialized) this.heading = t.yaw;
     let diff = t.yaw - this.heading;
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
-    const followRate = this.mode === 'Hood' ? 20 : this.mode === 'Orbit' ? 0 : (t.inVehicle ? 5.5 : 5);
+    // On foot the camera never auto-follows or auto-recentres; it only turns by user drag.
+    const followRate = !t.inVehicle || this.mode === 'Orbit' ? 0 : this.mode === 'Hood' ? 20 : 5.5;
     this.heading += diff * Math.min(1, dt * followRate);
 
     if (this.mode === 'Hood') {
@@ -116,7 +118,7 @@ export class CameraRig {
       this.curX = px; this.curY = py; this.curZ = pz;
       this.camera.position.set(px, py, pz);
       this.camera.rotation.order = 'YXZ';
-      this.camera.rotation.set(-0.02 + (0.22 - this.pitch) * 0.8, t.yaw + Math.PI + this.userYaw * 0.6, 0);
+      this.camera.rotation.set(-0.02 + (0.22 - this.pitch) * 0.8, (t.inVehicle ? t.yaw : this.heading) + Math.PI + this.userYaw * 0.6, 0);
       this.initialized = true;
       this.lookX = px + fx * 10; this.lookY = py; this.lookZ = pz + fz * 10;
       return;

@@ -196,7 +196,7 @@ export class Minimap {
     // ---- player arrow ----
     ctx.save();
     ctx.translate(R, R);
-    ctx.rotate(-s.yaw);
+    ctx.rotate(Math.PI - s.yaw);
     ctx.beginPath();
     ctx.moveTo(0, -9.5);
     ctx.lineTo(6.4, 7.5);

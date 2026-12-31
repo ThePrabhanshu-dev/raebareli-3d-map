@@ -12,6 +12,7 @@ export class Input {
   dragX = 0;
   dragY = 0;
   private dragging = false;
+  private dragId = -1;
   private dragMoved = 0;
   private downT = 0;
   private downType = '';
@@ -44,12 +45,15 @@ export class Input {
   };
   private onBlur = () => {
     this.down.clear();
+    this.dragging = false;
+    this.dragId = -1;
   };
   private onPointerDown = (e: PointerEvent) => {
     this.anyGesture = true;
     // only drag on the 3D canvas (not on UI overlays)
     const el = e.target as HTMLElement | null;
-    if (el && el.tagName === 'CANVAS' && el.id === 'game-canvas') {
+    if (!this.dragging && el && el.tagName === 'CANVAS' && el.id === 'game-canvas') {
+      this.dragId = e.pointerId;
       this.dragging = true;
       this.dragMoved = 0;
       this.downT = performance.now();
@@ -60,7 +64,7 @@ export class Input {
     }
   };
   private onPointerMove = (e: PointerEvent) => {
-    if (!this.dragging) return;
+    if (!this.dragging || e.pointerId !== this.dragId) return;
     const dx = e.clientX - this.lastPointerX;
     const dy = e.clientY - this.lastPointerY;
     this.dragX += dx;
@@ -69,12 +73,14 @@ export class Input {
     this.lastPointerX = e.clientX;
     this.lastPointerY = e.clientY;
   };
-  private onPointerUp = () => {
+  private onPointerUp = (e: PointerEvent) => {
+    if (e.pointerId !== this.dragId) return;
     // a quick left (primary) mouse click on the canvas without dragging is a punch on foot
     if (this.dragging && this.downType === 'mouse' && this.downButton === 0 && this.dragMoved < 6 && performance.now() - this.downT < 400) {
       this.clicked = true;
     }
     this.dragging = false;
+    this.dragId = -1;
   };
   private onContext = (e: Event) => e.preventDefault();
 

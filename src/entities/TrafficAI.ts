@@ -69,8 +69,9 @@ export class TrafficAI {
       if (l < 6) continue;
       dx /= l; dz /= l;
       const t = 0.2 + Math.random() * 0.6;
-      const x = ax + (bx - ax) * t - dz * car.laneOff;
-      const z = az + (bz - az) * t + dx * car.laneOff;
+      // India drives on the left: offset to the left of the travel direction
+      const x = ax + (bx - ax) * t + dz * car.laneOff;
+      const z = az + (bz - az) * t - dx * car.laneOff;
       if (Math.hypot(x - px, z - pz) < 34) continue;
       car.prev = prev;
       car.next = cur;
@@ -110,8 +111,8 @@ export class TrafficAI {
       const el = Math.hypot(dx, dz) || 1;
       dx /= el; dz /= el;
       // left-hand traffic: target sits in the left lane of the current edge
-      const tx = nx - dz * car.laneOff;
-      const tz = nz + dx * car.laneOff;
+      const tx = nx + dz * car.laneOff;
+      const tz = nz - dx * car.laneOff;
       const desired = Math.atan2(tx - v.x, tz - v.z);
       let diff = desired - v.yaw;
       while (diff > Math.PI) diff -= Math.PI * 2;

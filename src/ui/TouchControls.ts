@@ -33,8 +33,8 @@ export class TouchControls {
       if (l > radius) { dx = (dx / l) * radius; dy = (dy / l) * radius; }
       this.knob.style.transform = `translate(${dx}px, ${dy}px)`;
       const nx = dx / radius, ny = dy / radius;
-      this.setKey('KeyA', nx > 0.32);
-      this.setKey('KeyD', nx < -0.32);
+      this.setKey('KeyD', nx > 0.32);
+      this.setKey('KeyA', nx < -0.32);
       this.setKey('KeyS', ny > 0.32);
       this.setKey('KeyW', ny < -0.32);
     };

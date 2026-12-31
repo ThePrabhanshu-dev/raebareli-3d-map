@@ -145,7 +145,8 @@ export class PlayerController {
       const nf = f / Math.max(1, mag), ns = s / Math.max(1, mag);
       // camera forward on ground for yaw convention forward = (sin, cos)
       const fx = Math.sin(camYaw), fz = Math.cos(camYaw);
-      const rx = Math.cos(camYaw), rz = -Math.sin(camYaw);
+      // screen-right = forward x up: facing (sin, cos) puts right at (-cos, sin)
+      const rx = -Math.cos(camYaw), rz = Math.sin(camYaw);
       const dx = fx * nf + rx * ns;
       const dz = fz * nf + rz * ns;
       const dl = Math.hypot(dx, dz) || 1;
