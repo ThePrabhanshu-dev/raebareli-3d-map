@@ -251,6 +251,8 @@ interface Ctx {
   wb: number;
   bands: Band[];
   rich: boolean;
+  /** Overture Maps footprint: lighter facade grammar (LOD) */
+  simple: boolean;
 }
 
 function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, boxes: RoofProp[], tanks: RoofProp[]): void {
@@ -259,8 +261,12 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   if (n < 3) return;
   const rnd = seededRandom(bld.id ^ 0x9e3779b9);
   const kind = Math.max(0, Math.min(4, bld.k));
+  // Overture Maps footprints (baked with o: 1) get the cheap grammar: walls,
+  // roof, parapet and a reduced window/door/shop panel set. No balconies, AC
+  // units, awnings, downpipes, cornices or roof props.
+  const simple = bld.o === 1;
   const pal = PALETTE[kind];
-  const baseHex = pal[Math.floor(rnd() * pal.length)];
+  const baseHex = typeof bld.c === 'string' && /^#[0-9a-fA-F]{6}$/.test(bld.c) ? bld.c : pal[Math.floor(rnd() * pal.length)];
   const tint = hexToLinear(baseHex);
   const shade = 0.86 + rnd() * 0.2;
   const wr = tint[0] * shade, wg = tint[1] * shade, wb = tint[2] * shade;
@@ -307,16 +313,16 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   const nb = Math.max(1, Math.ceil(h / FLOOR_H));
   for (let i = 0; i < nb; i++) bands.push({ y0: i * FLOOR_H, y1: Math.min(h, (i + 1) * FLOOR_H) });
 
-  const rich = richDetail();
+  const rich = richDetail() && !simple;
 
   // ---- roof style ----------------------------------------------------------
   const bboxArea = w * d;
   const nearRect = bboxArea > 0 && bboxArea <= Math.abs(area) * 1.55;
   // Low buildings and industrial sheds get a pitched corrugated tin/asbestos roof.
-  const wantTin = kind === 3 || ((kind === 0 || kind === 1) && floors <= 2 && rnd() < 0.45);
+  const wantTin = kind === 3 || ((kind === 0 || kind === 1) && floors <= 2 && rnd() < (simple ? 0.3 : 0.45));
   const tinRoof = wantTin && nearRect && w >= 3 && d >= 3 && h <= 9;
 
-  const ctx: Ctx = { wall, detail, baseY, h, kind, wr, wg, wb, bands, rich };
+  const ctx: Ctx = { wall, detail, baseY, h, kind, wr, wg, wb, bands, rich, simple };
 
   // ---- balcony openings (residential only) ---------------------------------
   const openings: Opening[][] = edges.map(() => []);
@@ -446,7 +452,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
   }
 
   // ---- roof props ------------------------------------------------------------
-  if (h >= 3.0 && kind !== 4) {
+  if (!simple && h >= 3.0 && kind !== 4) {
     // Sintex-style black water tanks on a small support slab with an overflow pipe
     if (!tinRoof && h >= 5.2 && (kind === 0 || kind === 1) && rnd() < 0.7) {
       const count = w * d > 90 ? 2 : 1;
@@ -491,7 +497,7 @@ function addBuilding(bld: BuildingItem, wall: GeoBuilder, detail: GeoBuilder, bo
  * through the shared `rnd` stream (seeded from the OSM building id).
  */
 function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): void {
-  const { detail, wall, baseY, h, kind, bands, rich } = ctx;
+  const { detail, wall, baseY, h, kind, bands, rich, simple } = ctx;
   const L = e.L;
   const white = 0.92 + rnd() * 0.08;
 
@@ -517,7 +523,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
   // ---- ground floor --------------------------------------------------------
   if (kind === 1) {
     // commercial: shop bays with rolling shutters, awnings and signboards
-    const bays = Math.max(1, Math.floor(L / 3.2));
+    const bays = Math.max(1, Math.floor(L / (simple ? 3.8 : 3.2)));
     const step = L / bays;
     for (let k = 0; k < bays; k++) {
       const tc = step * (k + 0.5);
@@ -525,11 +531,11 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       const shutterCell = rnd() < 0.45 ? ATLAS.SHOP_FRONT : ATLAS.SHUTTER;
       edgePanel(detail, e, baseY, tc, bw, 0.12, 2.36, shutterCell, 0.92, 0.92, 0.92, 0.05);
       // fascia band above the shutters
-      edgePanel(detail, e, baseY, tc, bw + 0.1, 2.36, 2.56, ATLAS.BAND, 0.95, 0.94, 0.9, 0.06);
+      if (!simple) edgePanel(detail, e, baseY, tc, bw + 0.1, 2.36, 2.56, ATLAS.BAND, 0.95, 0.94, 0.9, 0.06);
       // striped awning
       if (rich) addAwning(detail, e, baseY, tc, Math.min(bw + 0.4, step * 0.95), rnd() < 0.5 ? ATLAS.AWNING0 : ATLAS.AWNING1, 0.95, 0.95, 0.95);
       // signboard with Hindi + English text
-      if (rnd() < 0.72) {
+      if (rnd() < (simple ? 0.4 : 0.72)) {
         const signCell = ATLAS.SIGNS[Math.floor(rnd() * ATLAS.SIGNS.length)];
         edgePanel(detail, e, baseY, tc, Math.min(bw + 0.5, step * 0.98), 2.72, 3.62, signCell, 1, 1, 1, 0.07);
       }
@@ -539,7 +545,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
     if (rnd() < 0.78) {
       const td = L * (0.18 + rnd() * 0.64);
       edgePanel(detail, e, baseY, td, 1.05, 0.12, 2.22, ATLAS.DOOR, white, white * 0.97, white * 0.92);
-      if (L >= 6.5 && rnd() < 0.7) {
+      if (!simple && L >= 6.5 && rnd() < 0.7) {
         const tw = td > L / 2 ? L * 0.24 : L * 0.76;
         const cell = rnd() < 0.45 ? ATLAS.WINDOW_GRILL : ATLAS.WINDOWS[Math.floor(rnd() * ATLAS.WINDOWS.length)];
         edgePanel(detail, e, baseY, tw, 1.15, 1.0, 2.42, cell, white, white, white);
@@ -577,7 +583,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
       }
       continue;
     }
-    const count = Math.floor(L / (kind === 1 ? 3.4 : 2.9));
+    const count = Math.floor(L / (simple ? (kind === 1 ? 4.0 : 3.6) : (kind === 1 ? 3.4 : 2.9)));
     if (count < 1) continue;
     const step = L / count;
     for (let k = 0; k < count; k++) {
@@ -608,7 +614,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
   }
 
   // ---- cornice bands between floors ---------------------------------------
-  if (kind === 0 || kind === 1 || kind === 2) {
+  if (!simple && (kind === 0 || kind === 1 || kind === 2)) {
     for (let bi = 1; bi < bands.length; bi++) {
       const band = bands[bi];
       if (band.y1 - band.y0 < 2.6) continue;
@@ -625,7 +631,7 @@ function addFacadeEdge(ctx: Ctx, e: Edge, ops: Opening[], rnd: () => number): vo
   }
 
   // ---- plinth / skirting band ----------------------------------------------
-  if (kind === 0 || kind === 1 || kind === 3) {
+  if (!simple && (kind === 0 || kind === 1 || kind === 3)) {
     edgePanel(detail, e, baseY, L / 2, L - 0.05, 0.0, 0.42, ATLAS.SKIRTING, 0.94, 0.93, 0.9, 0.03);
   }
 
@@ -773,8 +779,8 @@ function addParapetRing(ctx: Ctx, edges: Edge[], baseY: number): void {
       [(e.perim) / UV_TILE, baseY / UV_TILE], [(e.perim + e.L) / UV_TILE, baseY / UV_TILE],
       [(e.perim + e.L) / UV_TILE, (baseY + H) / UV_TILE], [(e.perim) / UV_TILE, (baseY + H) / UV_TILE],
       pc, pcg, pcb, e.nX, 0, e.nZ);
-    // painted band
-    edgePanel(detail, e, ctx.baseY, e.L / 2, e.L - 0.04, baseY + 0.14, baseY + 0.4, ATLAS.BAND, 0.92, 0.9, 0.86, 0.03);
+    // painted band (detailed buildings only)
+    if (!ctx.simple) edgePanel(detail, e, ctx.baseY, e.L / 2, e.L - 0.04, baseY + 0.14, baseY + 0.4, ATLAS.BAND, 0.92, 0.9, 0.86, 0.03);
     // top cap
     const c0 = edgePoint(e, ctx.baseY, 0, baseY + H, outer);
     const c1 = edgePoint(e, ctx.baseY, e.L, baseY + H, outer);

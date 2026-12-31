@@ -30,6 +30,8 @@ export interface ActiveChunk {
   draws: number;
   /** textures owned by this chunk that must be disposed on unload */
   ownedTextures: THREE.Texture[];
+  /** detail meshes (facade panels, roof props) hidden when the chunk is far away (LOD) */
+  lodDetail: THREE.Object3D[];
 }
 
 export interface StreetHit {
@@ -87,6 +89,7 @@ export class ChunkManager {
   private scene: THREE.Scene;
   private mats: Materials;
   private radius = 2;
+  private detailDist = 330;
   private lastAx = NaN;
   private lastAz = NaN;
   private cache = new Map<string, ChunkData>();
@@ -120,6 +123,10 @@ export class ChunkManager {
   get currentRadius(): number {
     return this.radius;
   }
+  /** Distance (m) beyond which facade detail and roof props are hidden. */
+  setDetailDistance(d: number): void {
+    this.detailDist = Math.max(60, d);
+  }
   get builtChunks(): number {
     return this.builtTotal;
   }
@@ -143,7 +150,21 @@ export class ChunkManager {
     }
     this.pumpFetches();
     this.buildReady(px, pz, chunkX, chunkZ, budgetMs);
+    this.updateLod(px, pz);
     this.props.update();
+  }
+
+  /** Chunk-level LOD: hide facade detail + roof-property instances of far chunks. */
+  private updateLod(px: number, pz: number): void {
+    const d2 = this.detailDist * this.detailDist;
+    for (const ch of this.active.values()) {
+      const dx = (ch.cx + 0.5) * CS - px, dz = (ch.cz + 0.5) * CS - pz;
+      const show = dx * dx + dz * dz <= d2;
+      for (let i = 0; i < ch.lodDetail.length; i++) {
+        const o = ch.lodDetail[i];
+        if (o.visible !== show) o.visible = show;
+      }
+    }
   }
 
   private refreshWindow(px: number, pz: number, ax: number, az: number): void {
@@ -308,10 +329,11 @@ export class ChunkManager {
       addWaterPolygon(water, wa.p, 0.03);
     }
     for (const ww of data.waterways) {
-      const pts = flatToVec(ww.p);
+      // real DEM elevation profile: the water surface follows the carved river bed / canal
+      const pts = flatToVec(ww.p, ww.e);
       if (pts.length < 2) continue;
       const hw = Math.max(1.5, ww.w / 2);
-      addStrip(water, pts, -hw, hw, 0.035, [1, 1, 1], 'metric', 0.05);
+      addStrip(water, pts, -hw, hw, 0.05, [1, 1, 1], 'metric', 0.05);
     }
 
     // green areas
@@ -466,7 +488,11 @@ export class ChunkManager {
     }
 
     this.scene.add(group);
-    const activeChunk: ActiveChunk = { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws, ownedTextures };
+    const lodDetail: THREE.Object3D[] = [];
+    for (const o of group.children) {
+      if (o.name.startsWith('detail_') || o.name.startsWith('roofbox_') || o.name.startsWith('rooftank_')) lodDetail.push(o);
+    }
+    const activeChunk: ActiveChunk = { key, cx: data.cx, cz: data.cz, group, data, segments, potholes, tris, draws, ownedTextures, lodDetail };
     this.active.set(key, activeChunk);
     this.builtTotal++;
     void t0;

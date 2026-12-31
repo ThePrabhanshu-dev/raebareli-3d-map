@@ -33,6 +33,7 @@ import type { PoliceAI } from './entities/PoliceAI';
 import { Hud, type SearchEntry } from './ui/Hud';
 import { Minimap } from './ui/Minimap';
 import { TouchControls } from './ui/TouchControls';
+import { CorrectionMode } from './ui/CorrectionMode';
 
 const STEP = 1 / 60; // fixed physics step
 const BASE = import.meta.env.BASE_URL || './';
@@ -55,6 +56,7 @@ class Game {
   private hud!: Hud;
   private minimap!: Minimap;
   private touch!: TouchControls;
+  private correction!: CorrectionMode;
 
   // world
   private manifest!: Manifest;
@@ -147,6 +149,7 @@ class Game {
     };
     this.hud.applyLookSettings();
     this.touch = new TouchControls(this.input);
+    this.correction = new CorrectionMode(this.rig.camera, this.mgr, document.getElementById('game-canvas') as HTMLCanvasElement, (m) => this.hud.toast(m, 2200));
     this.minimap = new Minimap(document.getElementById('minimap') as HTMLCanvasElement);
 
     this.dayNight = new DayNightCycle(this.scene, this.renderer, this.mats);
@@ -439,6 +442,7 @@ class Game {
     this.renderer.setPixelRatio(q.pixelRatio);
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.mgr.setRadius(q.windowRadius);
+    this.mgr.setDetailDistance(q.tier === 'High' ? 330 : q.tier === 'Medium' ? 260 : 150);
     setFacadeQuality(this.quality);
     this.dayNight.configureShadow(q.shadows, q.shadowSize, q.tier === 'High' ? 108 : 74);
     this.dayNight.configureQuality({
@@ -830,7 +834,7 @@ class Game {
       if (jump) this.audio.play('jump');
       this.player.update(dt, { forward: f, strafe: s, jump, sprint: inp.any('ShiftLeft', 'ShiftRight') }, camHeading, this.mgr.hash, this.landmarks);
       // punch on foot: X key, PUNCH touch button, or a quick left click on the canvas
-      if (inp.wasPressed('KeyX') || inp.wasClicked()) this.tryPunch();
+      if (!this.correction.active && (inp.wasPressed('KeyX') || inp.wasClicked())) this.tryPunch();
       px = this.player.x; pz = this.player.z;
       this.skidPrevValid = false;
     }
@@ -1051,6 +1055,10 @@ class Game {
     if (inp.wasPressed('KeyF') || inp.wasPressed('KeyE')) this.toggleVehicle();
     if (inp.wasPressed('KeyR')) this.unstuck();
     if (inp.wasPressed('KeyY')) { this.raining = !this.raining; this.effects.setRain(this.raining); this.hud.toast(this.raining ? 'Rain on' : 'Rain off', 1200); }
+    if (inp.wasPressed('KeyC')) {
+      this.correction.toggle();
+      this.audio.play('click');
+    }
     if (inp.wasPressed('F1') || inp.wasPressed('Slash')) {
       this.hud.openHelp();
       this.audio.play('click');

@@ -66,7 +66,8 @@ const places = await page.evaluate(() => {
     { id: 'home', label: "Prabhanshu Shukla's house (Civil Lines)", x: m.landmarks.home?.x ?? m.spawn.x, z: m.landmarks.home?.z ?? m.spawn.z, yaw: m.spawn.yaw },
     { id: 'station', label: 'Rae Bareli Junction', x: m.landmarks.station.x, z: m.landmarks.station.z, yaw: 0 },
     { id: 'chauraha', label: `${c.deg}-way chauraha`, x: c.x, z: c.z, yaw: 0 },
-    { id: 'bridge', label: 'Sai River bridge (tertiary road)', x: -422, z: -1378, yaw: 0.6 },
+    // Sai River bridge where the trunk road crosses the river (OSM bridge=yes next to the Sai waterway)
+    { id: 'bridge', label: 'Sai River bridge (trunk road)', x: -2220, z: -473, yaw: 0.6 },
   ];
 });
 
@@ -80,13 +81,21 @@ for (const tier of ['High', 'Low']) {
       g.applyQuality();
       const node = g.nav.nearest(place.x, place.z, 14);
       let tx = place.x, tz = place.z, yaw = place.yaw;
-      if (node >= 0) { tx = g.nav.xs[node]; tz = g.nav.zs[node]; }
+      if (node >= 0) {
+        tx = g.nav.xs[node]; tz = g.nav.zs[node];
+        // face the place (so the bridge shot looks across the river)
+        const deg = g.nav.outCount(node);
+        if (place.id === 'bridge' && deg > 0) {
+          const to = g.nav.outTo(node, 0);
+          yaw = Math.atan2(g.nav.xs[to] - tx, g.nav.zs[to] - tz);
+        }
+      }
       g.player.teleport(tx, tz, yaw);
       g.rig.snap();
       if (typeof g.rig.resetUserLook === 'function') g.rig.resetUserLook();
     }, { place, tier });
     // let chunks stream and shaders compile
-    await page.waitForTimeout(6500);
+    await page.waitForTimeout(10000);
     const stats = await page.evaluate(async () => {
       const g = window.__up33;
       const info = g.renderer.info;
@@ -105,7 +114,19 @@ for (const tier of ['High', 'Low']) {
       const calls = info.render.calls, tris = info.render.triangles, points = info.render.points, lines = info.render.lines;
       info.autoReset = true;
       const q = g.quality;
+      // triangle split by chunk mesh type (walls, detail, roof props, terrain, roads ...)
+      const trisByMesh = {};
+      for (const ch of g.mgr.active.values()) {
+        for (const o of ch.group.children) {
+          if (!o.geometry) continue;
+          const k = String(o.name).replace(/_[-0-9]+\|[-0-9]+$/, '');
+          const g2 = o.geometry;
+          const n = g2.index ? g2.index.count / 3 : (g2.attributes.position ? g2.attributes.position.count / 3 : 0);
+          trisByMesh[k] = (trisByMesh[k] || 0) + Math.round(n * (o.isInstancedMesh ? o.count : 1));
+        }
+      }
       return {
+        trisByMesh,
         fps: +(frames / (ms / 1000)).toFixed(1),
         frameMs: +(ms / frames).toFixed(2),
         drawCallsPerFrame: Math.round(calls / frames),

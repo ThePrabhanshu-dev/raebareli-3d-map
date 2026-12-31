@@ -113,6 +113,7 @@ const ROAD_SPEED = {
   motorway: 80, trunk: 60, primary: 50, secondary: 45, tertiary: 40, unclassified: 30,
   residential: 30, living_street: 20, service: 20, pedestrian: 10, footway: 8, track: 20, road: 30,
 };
+const WW_WIDTH = { river: 34, canal: 16, stream: 6, drain: 3.5, ditch: 2.5 };
 const IS_SIDEWALK_ROAD = new Set([
   'trunk', 'primary', 'secondary', 'tertiary', 'unclassified', 'residential', 'living_street',
   'primary_link', 'secondary_link', 'tertiary_link', 'trunk_link',
@@ -142,6 +143,92 @@ const rnd = (v, d = 1) => {
 };
 const chunkKey = (cx, cz) => `${cx}|${cz}`;
 const chunkOf = (x, z) => [Math.floor(x / CS), Math.floor(z / CS)];
+
+// ---------------------------------------------------------------------------
+// Survey / in-game correction overrides (data_raw/overrides.json)
+// ---------------------------------------------------------------------------
+// Format: { "buildings": { "<building id>": { h?, floors?, k?, t?, n?, color? } } }
+// Written by scripts/survey_server.mjs (facade survey tool) and by the in-game
+// correction mode (exported JSON pasted back into the same file).
+const OVERRIDES_FILE = resolve(ROOT, 'data_raw', 'overrides.json');
+async function loadOverrides() {
+  try {
+    const raw = JSON.parse(await readFile(OVERRIDES_FILE, 'utf8'));
+    return raw && raw.buildings ? raw.buildings : {};
+  } catch {
+    return {};
+  }
+}
+const FLOOR_H_OVERRIDE = 3.15;
+/** building overrides loaded at start of main() */
+let overrides = {};
+function applyOverride(b) {
+  const o = overrides[String(b.id)];
+  if (!o) return b;
+  if (Number.isFinite(o.floors) && o.floors >= 1 && o.floors <= 14) b.entry.h = rnd(o.floors * FLOOR_H_OVERRIDE + 0.8, 1);
+  if (Number.isFinite(o.h) && o.h >= 2.6 && o.h <= 60) b.entry.h = rnd(o.h, 1);
+  if (Number.isInteger(o.k) && o.k >= 0 && o.k <= 4) b.entry.k = o.k;
+  if (typeof o.t === 'string' && o.t) b.entry.t = o.t.slice(0, 12);
+  if (typeof o.n === 'string' && o.n) b.entry.n = o.n.slice(0, 48);
+  if (typeof o.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(o.color)) b.entry.c = o.color;
+  if (typeof o.shop === 'string' && o.shop) b.entry.n = o.shop.slice(0, 48);
+  return b;
+}
+
+// ---------------------------------------------------------------------------
+// Polygon helpers shared by the footprint conflict tests
+// ---------------------------------------------------------------------------
+function pointInPoly(ring, x, z) {
+  let inside = false;
+  const n = ring.length;
+  for (let i = 0, j = n - 1; i < n; j = i++) {
+    const xi = ring[i][0], zi = ring[i][1], xj = ring[j][0], zj = ring[j][1];
+    if ((zi > z) !== (zj > z) && x < ((xj - xi) * (z - zi)) / (zj - zi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function ringBBox(ring) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const p of ring) {
+    if (p[0] < minX) minX = p[0]; if (p[0] > maxX) maxX = p[0];
+    if (p[1] < minZ) minZ = p[1]; if (p[1] > maxZ) maxZ = p[1];
+  }
+  return { minX, minZ, maxX, maxZ };
+}
+function distPointSeg(x, z, c) {
+  const dx = c.x2 - c.x1, dz = c.z2 - c.z1;
+  const len2 = dx * dx + dz * dz;
+  let t = len2 > 1e-9 ? ((x - c.x1) * dx + (z - c.z1) * dz) / len2 : 0;
+  t = t < 0 ? 0 : t > 1 ? 1 : t;
+  return Math.hypot(x - (c.x1 + dx * t), z - (c.z1 + dz * t));
+}
+function gridKeyOf(ix, iz) {
+  return (ix + 8192) * 16384 + (iz + 8192);
+}
+function gridInsert(grid, cell, item) {
+  const x0 = Math.floor(item.minX / cell), x1 = Math.floor(item.maxX / cell);
+  const z0 = Math.floor(item.minZ / cell), z1 = Math.floor(item.maxZ / cell);
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const k = gridKeyOf(ix, iz);
+      let a = grid.get(k);
+      if (!a) { a = []; grid.set(k, a); }
+      a.push(item);
+    }
+  }
+}
+function gridQuery(grid, cell, item, out) {
+  out.length = 0;
+  const x0 = Math.floor(item.minX / cell), x1 = Math.floor(item.maxX / cell);
+  const z0 = Math.floor(item.minZ / cell), z1 = Math.floor(item.maxZ / cell);
+  for (let ix = x0; ix <= x1; ix++) {
+    for (let iz = z0; iz <= z1; iz++) {
+      const a = grid.get(gridKeyOf(ix, iz));
+      if (a) for (const it of a) if (!out.includes(it)) out.push(it);
+    }
+  }
+  return out;
+}
 
 function chunkEntry(chunks, cx, cz) {
   const k = chunkKey(cx, cz);
@@ -442,6 +529,9 @@ function assembleRings(wayIds, wayNodes) {
 async function main() {
   const t0 = Date.now();
   await initElevation();
+  overrides = await loadOverrides();
+  const overrideCount = Object.keys(overrides).length;
+  if (overrideCount) console.log(`Overrides: ${overrideCount} building overrides from data_raw/overrides.json`);
   const raw = JSON.parse(await readFile(RAW_FILE, 'utf8'));
   const elements = raw.elements;
   console.log(`Loaded ${elements.length} raw OSM elements from ${RAW_FILE}`);
@@ -648,7 +738,10 @@ async function main() {
   // -------------------------------------------------------------------------
   // Buildings (ways + multipolygon relations)
   // -------------------------------------------------------------------------
-  const addBuilding = (id, ringLL, tags) => {
+  // Every accepted footprint (OSM first, then Overture) is registered here so
+  // later sources can be tested for overlap and conflicts.
+  const footprints = []; // { src, id, ring, minX, minZ, maxX, maxZ, cxw, czw, area }
+  const addBuilding = (id, ringLL, tags, source = 'osm') => {
     const ring = ringLL.map((p) => [p[0], p[1]]);
     if (ring.length < 4) return;
     // remove closing duplicate
@@ -671,8 +764,10 @@ async function main() {
       p: flatten(simp, 1),
     };
     if (tags.name) entry.n = String(tags.name).slice(0, 48);
+    entry.p = flatten(applyOverride({ id, oid: tags.__oid, cxw, czw, entry }).p ?? simp, 1);
     chunkEntry(chunks, cx, cz).buildings.push(entry);
     stats.buildings++;
+    footprints.push({ src: source, id, ring: simp, minX, minZ, maxX, maxZ, cxw, czw, area });
   };
 
   for (const [wid, w] of ways) {
@@ -710,6 +805,236 @@ async function main() {
   }
 
   // -------------------------------------------------------------------------
+  // Overture Maps buildings (includes Google Open Buildings footprints)
+  // -------------------------------------------------------------------------
+  // OSM wins wherever the two overlap. Footprints that sit on roads, rail or
+  // water are dropped. Overture has no heights/floors in this bbox, so the
+  // height is estimated by zone (bazaar strip / city core / outer / village).
+  // Overture entries carry o: 1 so the runtime can draw them with the cheap
+  // facade grammar (LOD).
+  {
+    const ovStats = { features: 0, added: 0, skippedOsmOverlap: 0, skippedOvertureOverlap: 0, skippedCorridor: 0, skippedWater: 0, skippedSmall: 0, skippedOutside: 0 };
+    const OV_FILE = resolve(ROOT, 'data_raw', 'overture_buildings.geojson');
+    const skipOverture = process.argv.includes('--no-overture');
+    let ovRaw = null;
+    if (!skipOverture) {
+      try {
+        ovRaw = JSON.parse(await readFile(OV_FILE, 'utf8'));
+      } catch {
+        console.warn('Overture buildings: data_raw/overture_buildings.geojson not found, skipping');
+      }
+    }
+    if (ovRaw && Array.isArray(ovRaw.features)) {
+      // ---- corridor grid: roads + waterways + rail with their half widths ----
+      const CORR_CELL = 25, FP_CELL = 40;
+      const corridorGrid = new Map();
+      const waterGrid = new Map();
+      const waterPolys = [];
+      const addCorridor = (x1, z1, x2, z2, hw, major) => {
+        const item = {
+          x1, z1, x2, z2, hw, major,
+          minX: Math.min(x1, x2) - hw, maxX: Math.max(x1, x2) + hw,
+          minZ: Math.min(z1, z2) - hw, maxZ: Math.max(z1, z2) + hw,
+        };
+        gridInsert(corridorGrid, CORR_CELL, item);
+      };
+      for (const [, w, wn, hw] of roadWays) {
+        const half = roadWidth(w.tags, hw) / 2;
+        const major = ['trunk', 'primary', 'secondary'].includes(hw);
+        const isPath = !MOTOR_ROADS.has(hw);
+        const margin = isPath ? 0.4 : 0.8;
+        for (let i = 1; i < wn.length; i++) {
+          const a = projNode(wn[i - 1]), b = projNode(wn[i]);
+          if (a && b) addCorridor(a[0], a[1], b[0], b[1], half * (isPath ? 0.6 : 1) + margin, major);
+        }
+      }
+      for (const [, w] of ways) {
+        if (w.tags.railway !== 'rail' || w.nodes.length < 2) continue;
+        for (let i = 1; i < w.nodes.length; i++) {
+          const a = projNode(w.nodes[i - 1]), b = projNode(w.nodes[i]);
+          if (a && b) addCorridor(a[0], a[1], b[0], b[1], 3.2, false);
+        }
+      }
+      for (const [, w] of ways) {
+        const ww = w.tags.waterway;
+        if (!ww || !['river', 'canal', 'stream', 'drain', 'ditch'].includes(ww) || w.nodes.length < 2) continue;
+        const ws = w.tags.width ? parseFloat(String(w.tags.width)) : NaN;
+        const width = Number.isFinite(ws) && ws >= 1 && ws <= 200 ? ws : WW_WIDTH[ww];
+        for (let i = 1; i < w.nodes.length; i++) {
+          const a = projNode(w.nodes[i - 1]), b = projNode(w.nodes[i]);
+          if (a && b) addCorridor(a[0], a[1], b[0], b[1], width / 2 + 0.8, false);
+        }
+      }
+      for (const [, w] of ways) {
+        const t = w.tags;
+        if (t.natural !== 'water' || w.nodes.length < 4) continue;
+        const ring = [];
+        let ok = true;
+        for (const nid of w.nodes) { const p = projNode(nid); if (!p) { ok = false; break; } ring.push(p); }
+        if (!ok || ring.length < 3) continue;
+        const item = { ring, ...ringBBox(ring) };
+        waterPolys.push(item);
+        gridInsert(waterGrid, FP_CELL, item);
+      }
+      // multipolygon water areas are already triangulated per chunk; reuse their bboxes
+      for (const c of chunks.values()) {
+        for (const wa of c.waterAreas) {
+          const ring = [];
+          for (let i = 0; i < wa.p.length; i += 2) ring.push([wa.p[i], wa.p[i + 1]]);
+          const item = { ring, ...ringBBox(ring) };
+          waterPolys.push(item);
+          gridInsert(waterGrid, FP_CELL, item);
+        }
+      }
+
+      // ---- OSM footprint index (OSM wins on overlap) ----
+      const fpGrid = new Map();
+      for (const fp of footprints) gridInsert(fpGrid, FP_CELL, fp);
+      const q1 = [], q2 = [];
+      const overlaps = (fp, grid) => {
+        gridQuery(grid, FP_CELL, fp, q1);
+        for (const q of q1) {
+          if (q.minX > fp.maxX || q.maxX < fp.minX || q.minZ > fp.maxZ || q.maxZ < fp.minZ) continue;
+          if (pointInPoly(fp.ring, q.cxw, q.czw) || pointInPoly(q.ring, fp.cxw, fp.czw)) return true;
+          const ix0 = Math.max(q.minX, fp.minX), ix1 = Math.min(q.maxX, fp.maxX);
+          const iz0 = Math.max(q.minZ, fp.minZ), iz1 = Math.min(q.maxZ, fp.maxZ);
+          if (ix1 > ix0 && iz1 > iz0) {
+            const inter = (ix1 - ix0) * (iz1 - iz0);
+            const qa = (q.maxX - q.minX) * (q.maxZ - q.minZ);
+            const fa = (fp.maxX - fp.minX) * (fp.maxZ - fp.minZ);
+            const union = qa + fa - inter;
+            if (union > 0 && inter / union > 0.3) return true;
+          }
+        }
+        return false;
+      };
+      const corridorConflict = (ring, cxw, czw, bbox) => {
+        gridQuery(corridorGrid, CORR_CELL, bbox, q2);
+        for (const c of q2) {
+          if (distPointSeg(cxw, czw, c) < c.hw) return true;
+          let hit = 0, total = 0;
+          for (let i = 0; i < ring.length; i++) {
+            const a = ring[i], b = ring[(i + 1) % ring.length];
+            if (distPointSeg(a[0], a[1], c) < c.hw) hit++;
+            if (distPointSeg(b[0], b[1], c) < c.hw) hit++;
+            if (distPointSeg((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, c) < c.hw) hit++;
+            total += 3;
+          }
+          if (total > 0 && hit / total >= 0.34) return true;
+        }
+        return false;
+      };
+      const waterConflict = (ring, cxw, czw, bbox) => {
+        gridQuery(waterGrid, FP_CELL, bbox, q2);
+        for (const w of q2) {
+          if (w.minX > bbox.maxX || w.maxX < bbox.minX || w.minZ > bbox.maxZ || w.maxZ < bbox.minZ) continue;
+          if (pointInPoly(w.ring, cxw, czw)) return true;
+          let hit = 0;
+          for (const p of ring) if (pointInPoly(w.ring, p[0], p[1])) hit++;
+          if (hit / ring.length >= 0.5) return true;
+        }
+        return false;
+      };
+      const nearMajorRoad = (x, z) => {
+        gridQuery(corridorGrid, CORR_CELL, { minX: x - 45, maxX: x + 45, minZ: z - 45, maxZ: z + 45 }, q2);
+        let best = Infinity;
+        for (const c of q2) {
+          if (!c.major) continue;
+          const d = distPointSeg(x, z, c);
+          if (d < best) best = d;
+        }
+        return best;
+      };
+      /** Zone-based height / kind estimate (no height or floors in this Overture extract). */
+      const overtureTags = (id, props, x, z, majorD) => {
+        const subtype = String(props.subtype || '').toLowerCase();
+        const cls = String(props.class || '').toLowerCase();
+        const tags = { building: subtype || 'yes' };
+        if (cls === 'religious' || cls === 'cemetery' || /temple|mosque|shrine|church|dargah|idgah|mandir|masjid/.test(subtype)) tags.building = 'temple';
+        else if (['medical', 'hospital', 'school', 'college', 'university', 'civic', 'government', 'public'].includes(cls) || ['hospital', 'school', 'college', 'university'].includes(subtype)) tags.building = 'hospital';
+        else if (cls === 'industrial' || cls === 'warehouse') tags.building = 'industrial';
+        const r = seeded(id, 'zone');
+        const dc = Math.hypot(x, z); // metres from the Civil Lines city centre
+        let floors;
+        if (majorD < 32) {
+          // bazaar strip along a trunk / primary / secondary road
+          floors = 2 + Math.floor(r * 2); // 2-3 floors
+          if (r > 0.45 && tags.building === 'yes') tags.building = 'commercial';
+        } else if (dc < 550) {
+          floors = 1 + Math.floor(r * 2.5); // 1-3 floors, old city core
+        } else if (dc < 1300) {
+          floors = 1 + Math.floor(r * 1.8); // 1-2 floors
+        } else {
+          floors = r > 0.88 ? 2 : 1; // village edge: mostly single storey
+        }
+        tags['building:levels'] = floors;
+        return tags;
+      };
+
+      const feats = ovRaw.features;
+      for (const f of feats) {
+        ovStats.features++;
+        const g = f.geometry;
+        if (!g || g.type !== 'Polygon' || !Array.isArray(g.coordinates) || !g.coordinates[0]) continue;
+        const outer = g.coordinates[0];
+        if (!Array.isArray(outer) || outer.length < 4) continue;
+        const ring = [];
+        for (const ll of outer) {
+          if (!Array.isArray(ll) || ll.length < 2 || !Number.isFinite(ll[0]) || !Number.isFinite(ll[1])) continue;
+          ring.push(project(ll[1], ll[0]));
+        }
+        if (ring.length < 4) continue;
+        if (dist2D(ring[0], ring[ring.length - 1]) < 0.05) ring.pop();
+        if (ring.length < 3) continue;
+        const props = f.properties || {};
+        const oid = String(f.id || '');
+        const bid = hashStr(oid) & 0x7fffffff;
+        // real height / floors where Overture has them
+        const tags = overtureTags(bid, props, 0, 0, 9999); // placeholder, refined below with position
+        let simp = simplifyRing(ring, 0.45);
+        if (simp.length < 3) continue;
+        const area = Math.abs(ringArea(simp));
+        if (area < 12) { ovStats.skippedSmall++; continue; }
+        if (area > 60000) { ovStats.skippedSmall++; continue; }
+        const [cxw, czw] = polyCentroid(simp);
+        if (cxw < EXTENT.minX || cxw > EXTENT.maxX || czw < EXTENT.minZ || czw > EXTENT.maxZ) { ovStats.skippedOutside++; continue; }
+        const bbox = ringBBox(simp);
+        const fp = { src: 'overture', id: bid, ring: simp, ...bbox, cxw, czw, area };
+        if (overlaps(fp, fpGrid)) { ovStats.skippedOsmOverlap++; continue; }
+        if (corridorConflict(simp, cxw, czw, bbox)) { ovStats.skippedCorridor++; continue; }
+        if (waterConflict(simp, cxw, czw, bbox)) { ovStats.skippedWater++; continue; }
+        // re-run the zone estimate with the real position and the major-road distance
+        const zt = overtureTags(bid, props, cxw, czw, nearMajorRoad(cxw, czw));
+        const numFloors = Number.isFinite(Number(props.num_floors)) && Number(props.num_floors) > 0 ? Number(props.num_floors) : NaN;
+        const heightM = Number.isFinite(Number(props.height)) && Number(props.height) > 0 ? Number(props.height) : NaN;
+        if (Number.isFinite(numFloors)) zt['building:levels'] = numFloors;
+        if (Number.isFinite(heightM)) zt.height = String(heightM);
+        zt.__oid = oid;
+        const spec = buildingSpec(bid, zt);
+        const baseElev = sampleElev(cxw, czw);
+        const entry = {
+          id: bid, t: spec.type.slice(0, 12), k: spec.kind, h: spec.height, s: spec.silhouette,
+          e: rnd(baseElev, 2), o: 1,
+          p: flatten(simp, 1),
+        };
+        const nm = Array.isArray(props.names) ? props.names[0] : null;
+        const nmText = nm && typeof nm === 'object' ? (nm.value ?? nm.property ?? '') : '';
+        if (nmText) entry.n = String(nmText).slice(0, 48);
+        applyOverride({ id: bid, oid, cxw, czw, entry });
+        const [cx, cz] = chunkOf(Math.max(bbox.minX, Math.min(bbox.maxX, cxw)), Math.max(bbox.minZ, Math.min(bbox.maxZ, czw)));
+        chunkEntry(chunks, cx, cz).buildings.push(entry);
+        ovStats.added++;
+        stats.buildings++;
+        stats.overtureBuildings = (stats.overtureBuildings || 0) + 1;
+        footprints.push(fp);
+        gridInsert(fpGrid, FP_CELL, fp);
+      }
+      console.log('Overture buildings:', JSON.stringify(ovStats));
+      stats.overture = ovStats;
+    }
+  }
+
+  // -------------------------------------------------------------------------
   // Water areas & waterways
   // -------------------------------------------------------------------------
   function addWaterArea(id, ringIn, tags) {
@@ -738,7 +1063,9 @@ async function main() {
     if (ok) addWaterArea(wid, ring, w.tags);
   }
 
-  const WW_WIDTH = { river: 34, canal: 16, stream: 6, drain: 3.5, ditch: 2.5 };
+  // Water channels also drive the terrain carve (river bed, canal and drain
+  // channels, banks) and carry a smoothed DEM water-surface profile `e`.
+  const waterChannels = [];
   for (const [wid, w] of ways) {
     const ww = w.tags.waterway;
     if (!ww || !['river', 'canal', 'stream', 'drain', 'ditch'].includes(ww)) continue;
@@ -747,13 +1074,27 @@ async function main() {
     for (const nid of w.nodes) { const p = projNode(nid); if (p) line.push([p[0], p[1]]); }
     if (line.length < 2) continue;
     const simp = rdp(line, RDP_EPS);
-    const pieces = cutPolyline(simp.map((p) => ({ x: p[0], z: p[1], y: 0 })), 3);
     const ws = w.tags.width ? parseFloat(String(w.tags.width)) : NaN;
     const width = Number.isFinite(ws) && ws >= 1 && ws <= 200 ? ws : WW_WIDTH[ww];
+    // water surface follows the real DEM, smoothed along the line so it flows downhill without stair-steps
+    const elevs = simp.map((p) => sampleElev(p[0], p[1]));
+    for (let pass = 0; pass < 2; pass++) {
+      const s = elevs.slice();
+      for (let i = 1; i < s.length - 1; i++) elevs[i] = (s[i - 1] + 2 * s[i] + s[i + 1]) / 4;
+    }
+    const pts3 = simp.map((p, i) => ({ x: p[0], z: p[1], y: elevs[i] }));
+    const pieces = cutPolyline(pts3, 3);
+    waterChannels.push({
+      pts: pts3,
+      hw: width / 2,
+      depth: ww === 'river' ? 2.6 : ww === 'canal' ? 1.8 : Math.min(1.4, 0.35 + width * 0.08),
+      bank: ww === 'river' ? 9 : ww === 'canal' ? 6 : 3,
+    });
     for (const pc of pieces) {
       const flat = flatten(pc.pts, 2);
       assertFinite(flat, `waterway ${wid}`);
       const entry = { id: wid, k: ww, w: width, p: flat };
+      if (pc.pts.some((p) => Math.abs(p.y) > 0.01)) entry.e = pc.pts.map((p) => rnd(p.y, 2));
       if (w.tags.name) entry.n = String(w.tags.name);
       chunkEntry(chunks, pc.cx, pc.cz).waterways.push(entry);
       stats.waterways++;
@@ -964,16 +1305,59 @@ async function main() {
   await mkdir(CHUNK_DIR, { recursive: true });
   const chunkIndex = [];
   let totalBytes = 0, maxBytes = 0, maxChunk = '';
-  // Bake a real-terrain height grid into every chunk (10 x 10 m steps -> 26 x 26 vertices).
+  // Bake a real-terrain height grid into every chunk (11 x 11 grid, 25 m steps).
   const TERRAIN_STEP = 25;
   const TERRAIN_N = Math.floor(CS / TERRAIN_STEP) + 1; // 11
+  // Carve water channels (river bed, canal banks, drains) into the terrain grid so
+  // the water surface baked on every waterway is visible instead of buried in the DEM.
+  const CARVE_CELL = 25;
+  const carveGrid = new Map();
+  for (const ch of waterChannels) {
+    const r = ch.hw + ch.bank;
+    for (let i = 1; i < ch.pts.length; i++) {
+      const a = ch.pts[i - 1], b = ch.pts[i];
+      const item = {
+        x1: a.x, z1: a.z, x2: b.x, z2: b.z, a, b, hw: ch.hw, depth: ch.depth, bank: ch.bank, r,
+        minX: Math.min(a.x, b.x) - r, maxX: Math.max(a.x, b.x) + r,
+        minZ: Math.min(a.z, b.z) - r, maxZ: Math.max(a.z, b.z) + r,
+      };
+      gridInsert(carveGrid, CARVE_CELL, item);
+    }
+  }
+  const qCarve = [];
+  const carvePoint = { minX: 0, maxX: 0, minZ: 0, maxZ: 0 };
+  const carveTerrain = (x, z, natural) => {
+    carvePoint.minX = carvePoint.maxX = x;
+    carvePoint.minZ = carvePoint.maxZ = z;
+    gridQuery(carveGrid, CARVE_CELL, carvePoint, qCarve);
+    let h = natural;
+    for (const c of qCarve) {
+      const dx = c.x2 - c.x1, dz = c.z2 - c.z1;
+      const len2 = dx * dx + dz * dz;
+      let t = len2 > 1e-9 ? ((x - c.x1) * dx + (z - c.z1) * dz) / len2 : 0;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      const px = c.x1 + dx * t, pz = c.z1 + dz * t;
+      const d = Math.hypot(x - px, z - pz);
+      if (d >= c.r) continue;
+      const surf = c.a.y + (c.b.y - c.a.y) * t;
+      let target;
+      if (d <= c.hw) target = surf - c.depth * (1 - (d / c.hw) * (d / c.hw));
+      else {
+        const tt = (d - c.hw) / c.bank;
+        const sm = tt * tt * (3 - 2 * tt);
+        target = surf + (h - surf) * sm;
+      }
+      if (target < h) h = target;
+    }
+    return h;
+  };
   for (const c of chunks.values()) {
     const arr = [];
     for (let iz = 0; iz < TERRAIN_N; iz++) {
       for (let ix = 0; ix < TERRAIN_N; ix++) {
         const x = c.cx * CS + ix * TERRAIN_STEP;
         const z = c.cz * CS + iz * TERRAIN_STEP;
-        arr.push(rnd(sampleElev(x, z), 2));
+        arr.push(rnd(carveTerrain(x, z, sampleElev(x, z)), 2));
       }
     }
     c.terrain = arr;
@@ -1014,8 +1398,8 @@ async function main() {
   const manifest = {
     name: 'UP-33: Raebareli 1:1',
     version: 1,
-    attribution: '© OpenStreetMap contributors (ODbL)',
-    source: raw.source || 'OpenStreetMap via Overpass API',
+    attribution: '© OpenStreetMap contributors (ODbL) · Overture Maps Foundation (CDLA-Permissive-2.0)',
+    source: (raw.source || 'OpenStreetMap via Overpass API') + (stats.overtureBuildings ? ' + Overture Maps buildings' : ''),
     fetchedAt: raw.fetchedAt || new Date().toISOString(),
     bakedAt: new Date().toISOString(),
     origin: { lat: ORIGIN_LAT, lon: ORIGIN_LON, R: EARTH_R },

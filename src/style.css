@@ -393,3 +393,22 @@ body.cb-deuteranopia, body.cb-protanopia, body.cb-tritanopia {
 @media (max-width: 760px) {
   .help-grid { grid-template-columns: 1fr; max-height: 66vh; }
 }
+
+/* ---- building correction mode (C) ---- */
+#correction-panel {
+  position: fixed; top: 90px; right: 16px; width: 250px; z-index: 40;
+  background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px;
+  padding: 10px 12px; font-size: 12px; color: var(--text);
+}
+#correction-panel.hidden { display: none; }
+#correction-panel .corr-head { font-weight: 700; letter-spacing: 0.4px; margin-bottom: 6px; }
+#correction-panel .corr-head span { font-weight: 400; color: var(--muted); font-size: 11px; }
+#correction-panel .corr-sub { color: var(--muted); margin-bottom: 6px; }
+#correction-panel label { display: block; margin: 6px 0 2px; color: var(--muted); }
+#correction-panel input, #correction-panel select {
+  width: 100%; margin-top: 2px; padding: 4px 6px; background: rgba(0,0,0,0.35);
+  color: var(--text); border: 1px solid var(--line); border-radius: 6px;
+}
+#correction-panel .corr-info { color: var(--muted); font-size: 11px; margin-bottom: 4px; word-break: break-word; }
+#correction-panel .corr-row { display: flex; gap: 6px; margin-top: 8px; }
+#correction-panel .corr-row .q-btn { flex: 1; padding: 6px 4px; }

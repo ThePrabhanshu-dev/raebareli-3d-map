@@ -30,6 +30,10 @@ export interface BuildingItem {
   /** base elevation in meters (relative to the map origin), sampled from real DEM */
   e?: number;
   n?: string;
+  /** 1 = Overture Maps footprint (reduced facade grammar / LOD) */
+  o?: number;
+  /** optional facade colour override from data_raw/overrides.json ("#rrggbb") */
+  c?: string;
   p: number[];
 }
 
@@ -45,7 +49,10 @@ export interface Waterway {
   k: string;
   w: number;
   n?: string;
+  /** flat [x,z,x,z,...] meters */
   p: number[];
+  /** real DEM water-surface elevation per vertex (m, relative to origin) */
+  e?: number[];
 }
 
 export interface RailPiece {
