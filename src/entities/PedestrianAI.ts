@@ -217,9 +217,12 @@ function shippedModels(): Promise<Set<string> | null> {
     shippedModelsPromise = fetch('./models/manifest.json')
       .then((r) => (r.ok ? r.json() : null))
       .then((m) => {
-        const list = (m && Array.isArray(m.models) ? m.models : []) as { file?: string }[];
+        // A readable manifest is authoritative: an empty model list means
+        // "nothing was shipped" and no GLB may be requested.  Only an
+        // unusable manifest resolves to `null` ("unknown").
+        const list = m && Array.isArray(m.models) ? (m.models as { file?: string }[]) : null;
+        if (!list) return null;
         const files = list.map((x) => (x && x.file ? String(x.file) : '')).filter(Boolean);
-        if (!files.length) return null;
         return new Set(files.map((f) => f.replace(/^\.\//, '')));
       })
       .catch(() => null);
